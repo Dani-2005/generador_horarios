@@ -1,0 +1,6 @@
+__pycache__/
+*.py[cod]
+historico/
+docs/Manual_UNEFA_Sistemas.*
+.env
+.venv/
