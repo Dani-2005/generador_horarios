@@ -13,9 +13,9 @@ def verificar_migracion():
     filas = consultar(
         """SELECT COUNT(*) AS total FROM information_schema.columns
            WHERE table_schema = DATABASE() AND
-             ((column_name = 'id_periodo' AND table_name IN ('secciones', 'restricciones_manuales'))
+             ((column_name = 'id_periodo' AND table_name = 'secciones')
               OR (column_name = 'planta' AND table_name = 'espacios')
-              OR (column_name = 'requiere_planta_baja' AND table_name = 'docentes')
+              OR (column_name IN ('requiere_planta_baja','carga_base') AND table_name = 'docentes')
               OR (column_name = 'id_aula_obligatoria' AND table_name = 'materia_seccion')
               OR (column_name = 'id_horario_maestro' AND table_name = 'variaciones_docentes')
               OR (column_name = 'id_celda' AND table_name = 'variacion_bloques')
@@ -98,16 +98,15 @@ def copiar_planificacion(contexto, origen, copiar_disponibilidad=False):
             destino = cursor.lastrowid
             cursor.execute(
                 """SELECT ms.id_materia, ms.id_docente, ms.id_aula_obligatoria,
-                          CASE WHEN dc.id_carrera IS NOT NULL AND dm.id_materia IS NOT NULL
+                          CASE WHEN dm.id_materia IS NOT NULL
                                  AND d.aprobado_desarrollo_docente = 1 AND e.estatus = 'Activo'
                                THEN ms.id_docente END AS docente_vigente
                    FROM materia_seccion ms JOIN materias m USING (id_materia)
                    LEFT JOIN docentes d ON d.id_docente = ms.id_docente
                    LEFT JOIN estatus_docentes e ON e.id_estatus_docente = d.id_estatus_docente
-                   LEFT JOIN docentes_carreras dc ON dc.id_docente = d.id_docente AND dc.id_carrera = %s
                    LEFT JOIN docentes_materias dm ON dm.id_docente = d.id_docente AND dm.id_materia = m.id_materia
                    WHERE ms.id_seccion = %s AND m.id_semestre = %s""",
-                (contexto.carrera, s["id_seccion"], s["id_semestre"]),
+                (s["id_seccion"], s["id_semestre"]),
             )
             asignaciones = cursor.fetchall()
             if asignaciones:
@@ -117,11 +116,6 @@ def copiar_planificacion(contexto, origen, copiar_disponibilidad=False):
                     [(destino, a["id_materia"], a["docente_vigente"], a["id_aula_obligatoria"])
                      for a in asignaciones],
                 )
-                cursor.execute("""INSERT INTO docencia_compartida(id_ms)
-                               SELECT nueva.id_ms FROM materia_seccion previa
-                               JOIN docencia_compartida compartida ON compartida.id_ms=previa.id_ms
-                               JOIN materia_seccion nueva ON nueva.id_materia=previa.id_materia AND nueva.id_seccion=%s
-                               WHERE previa.id_seccion=%s""", (destino,s["id_seccion"]))
             copiadas += 1
             materias += len(asignaciones)
             preferencias_omitidas += sum(a["id_docente"] is not None and a["docente_vigente"] is None
@@ -133,8 +127,11 @@ def copiar_planificacion(contexto, origen, copiar_disponibilidad=False):
             cursor.execute(
                 """INSERT INTO disponibilidad_docentes (id_periodo, id_docente, id_dia, id_bloque, esta_disponible)
                    SELECT %s, d.id_docente, d.id_dia, d.id_bloque, d.esta_disponible
-                   FROM disponibilidad_docentes d JOIN docentes_carreras dc USING (id_docente)
-                   WHERE d.id_periodo = %s AND dc.id_carrera = %s
+                   FROM disponibilidad_docentes d
+                   WHERE d.id_periodo = %s AND EXISTS (
+                       SELECT 1 FROM docentes_materias dm JOIN materias m USING (id_materia)
+                       JOIN semestres s USING (id_semestre)
+                       WHERE dm.id_docente=d.id_docente AND s.id_carrera=%s)
                    ON DUPLICATE KEY UPDATE id_disponibilidad = disponibilidad_docentes.id_disponibilidad""",
                 (contexto.periodo, origen, contexto.carrera),
             )

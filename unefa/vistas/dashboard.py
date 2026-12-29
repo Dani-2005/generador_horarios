@@ -36,7 +36,7 @@ def pasos_planificacion(contexto, datos, filas, espacios, recientes):
         ("Docentes habilitados", "Docentes", docentes),
         ("Asignación de materias", "Asignación de materias", materias),
         ("Disponibilidad y carga", "Disponibilidad", disponibilidad),
-        ("Aulas y restricciones", "Restricciones" if aulas else "Aulas y laboratorios", aulas),
+        ("Aulas y laboratorios", "Aulas y laboratorios", aulas),
         ("Validación de datos", "Validación de datos", validado),
         ("Generación de horarios", "Generar horarios", bool(recientes)),
         ("Revisión y publicación", "Horarios generados", publicado),
@@ -58,16 +58,16 @@ def vista_dashboard(padre, contexto, navegar):
     datos = consultar(
         """SELECT
            (SELECT COUNT(*) FROM semestres WHERE id_carrera = %s) AS semestres,
-           (SELECT COUNT(*) FROM docentes d JOIN docentes_carreras dc USING (id_docente)
+           (SELECT COUNT(*) FROM docentes d
             JOIN estatus_docentes ed USING (id_estatus_docente)
-            WHERE dc.id_carrera = %s AND ed.estatus = 'Activo' AND d.aprobado_desarrollo_docente = 1) AS docentes,
+            WHERE ed.estatus = 'Activo' AND d.aprobado_desarrollo_docente = 1) AS docentes,
            (SELECT COUNT(*) FROM secciones s JOIN semestres n USING (id_semestre)
             JOIN estatus_secciones e USING (id_estatus_seccion)
             WHERE n.id_carrera = %s AND s.id_periodo = %s AND e.estatus = 'Activo') AS secciones,
            (SELECT COUNT(*) FROM materias m JOIN semestres s USING (id_semestre)
             WHERE s.id_carrera = %s) AS materias,
            (SELECT COUNT(*) FROM horarios_maestros WHERE id_carrera = %s AND id_periodo = %s) AS versiones""",
-        (contexto.carrera, contexto.carrera, contexto.carrera, contexto.periodo, contexto.carrera, contexto.carrera, contexto.periodo),
+        (contexto.carrera, contexto.carrera, contexto.periodo, contexto.carrera, contexto.carrera, contexto.periodo),
     )[0]
     filas, espacios = diagnostico(contexto)
     recientes = versiones(contexto)[:3] if contexto.periodo is not None else []
@@ -131,7 +131,7 @@ def vista_dashboard(padre, contexto, navegar):
         estado = "✓" if listo else "→" if i == siguiente else "○"
         tk.Button(lista, text=f"{estado}   {i+1:02d}   {nombre}", anchor="w", cursor="hand2",
                   font=(FUENTE, 10, "bold" if i == siguiente else "normal"), bg=fondo, fg=color,
-                  activebackground=AZUL_CLARO, activeforeground=AZUL_REY, highlightthickness=0,
+                  activebackground="#DBE7FF", activeforeground=AZUL_REY, highlightthickness=0,
                   relief="flat", bd=0, padx=7, pady=4, command=lambda d=destino: navegar(d)).grid(
                       row=i % 5, column=i // 5, sticky="ew", padx=(0, 6))
 

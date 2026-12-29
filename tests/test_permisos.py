@@ -27,13 +27,34 @@ class PermisosTest(unittest.TestCase):
         transaccion.assert_not_called()
 
     @patch("unefa.vistas.docentes.transaccion")
-    def test_revalida_vinculo_y_semestre_antes_de_habilitar(self, transaccion):
+    def test_revalida_carrera_y_semestre_antes_de_habilitar(self, transaccion):
         cursor = transaccion.return_value.__enter__.return_value
         cursor.fetchone.return_value = None
         with self.assertRaisesRegex(ValueError, "semestre"):
             guardar_habilitacion(Contexto(self.admin, 1, None), 12, 8, 2, 45, True)
         self.assertEqual(cursor.execute.call_count, 1)
         self.assertEqual(cursor.execute.call_args.args[1], (12, 2, 8, 45))
+
+    @patch("unefa.vistas.docentes.transaccion")
+    def test_admin_habilita_directamente_por_materia(self, transaccion):
+        cursor = transaccion.return_value.__enter__.return_value
+        cursor.fetchone.return_value = {"existe": 1}
+        guardar_habilitacion(Contexto(self.admin, 1, None), 12, 8, 2, 45, True)
+        transaccion.assert_called_once()
+        _, materia = cursor.execute.call_args_list
+        self.assertIn("INSERT INTO docentes_materias", materia.args[0])
+        self.assertEqual(materia.args[1], (12, 45))
+
+    @patch("unefa.vistas.docentes.transaccion")
+    def test_coordinador_habilita_docente_global_en_su_carrera(self, transaccion):
+        cursor = transaccion.return_value.__enter__.return_value
+        cursor.fetchone.return_value = {"existe": 1}
+        guardar_habilitacion(Contexto(self.coordinador, 1, None), 12, 8, 1, 45, True)
+        consulta, alta = cursor.execute.call_args_list
+        self.assertNotIn("docentes_carreras", consulta.args[0])
+        self.assertEqual(consulta.args[1], (12, 1, 8, 45))
+        self.assertIn("INSERT INTO docentes_materias", alta.args[0])
+        self.assertEqual(alta.args[1], (12, 45))
 
     @patch("unefa.vistas.docentes.transaccion")
     def test_no_quita_habilitacion_en_uso(self, transaccion):

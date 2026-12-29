@@ -118,14 +118,6 @@ CREATE TABLE IF NOT EXISTS docentes (
   CONSTRAINT chk_docentes_telefono CHECK (telefono REGEXP '^[0-9]{4}-[0-9]{7}$')
 );
 
-CREATE TABLE IF NOT EXISTS docentes_carreras (
-  id_docente  INT NOT NULL,
-  id_carrera  INT NOT NULL,
-  PRIMARY KEY (id_docente, id_carrera),
-  CONSTRAINT fk_dc_docente FOREIGN KEY (id_docente) REFERENCES docentes (id_docente) ON DELETE CASCADE,
-  CONSTRAINT fk_dc_carrera FOREIGN KEY (id_carrera) REFERENCES carreras (id_carrera) ON DELETE CASCADE
-);
-
 CREATE TABLE IF NOT EXISTS materias (
   id_materia          INT AUTO_INCREMENT PRIMARY KEY,
   codigo_materia      VARCHAR(20) NOT NULL UNIQUE,
@@ -222,7 +214,7 @@ CREATE TABLE IF NOT EXISTS celdas_horario (
   id_seccion           INT NOT NULL,
   id_materia           INT NOT NULL,
   id_docente           INT NOT NULL,
-  id_espacio           INT NOT NULL,
+  id_espacio           INT NULL,
   UNIQUE KEY conflicto_docente (id_horario_maestro, id_dia, id_bloque, id_docente),
   UNIQUE KEY conflicto_espacio (id_horario_maestro, id_dia, id_bloque, id_espacio),
   UNIQUE KEY conflicto_seccion (id_horario_maestro, id_dia, id_bloque, id_seccion),
@@ -251,7 +243,7 @@ CREATE TABLE IF NOT EXISTS disponibilidad_docentes (
 );
 
 -- ---------------------------------------------------------------------
--- 6. Variaciones, restricciones, KPIs, reportes y bitácora
+-- 6. Variaciones, KPIs, reportes y bitácora
 -- ---------------------------------------------------------------------
 
 CREATE TABLE IF NOT EXISTS variaciones_docentes (
@@ -269,19 +261,6 @@ CREATE TABLE IF NOT EXISTS variaciones_docentes (
   CONSTRAINT fk_var_entra FOREIGN KEY (id_docente_entra) REFERENCES docentes (id_docente),
   CONSTRAINT fk_var_usuario FOREIGN KEY (id_usuario_solicitante) REFERENCES usuarios (id_usuario) ON DELETE SET NULL,
   CONSTRAINT chk_var_distintos CHECK (id_docente_sale <> id_docente_entra)
-);
-
-CREATE TABLE IF NOT EXISTS restricciones_manuales (
-  id_restriccion        INT AUTO_INCREMENT PRIMARY KEY,
-  id_carrera            INT NULL,
-  tipo_restriccion      ENUM('Dura', 'Blanda') NOT NULL,
-  descripcion           TEXT NOT NULL,
-  id_docente_implicado  INT NULL,
-  id_espacio_implicado  INT NULL,
-  fecha_creacion        TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP,
-  CONSTRAINT fk_rest_carrera FOREIGN KEY (id_carrera) REFERENCES carreras (id_carrera) ON DELETE CASCADE,
-  CONSTRAINT fk_rest_docente FOREIGN KEY (id_docente_implicado) REFERENCES docentes (id_docente) ON DELETE CASCADE,
-  CONSTRAINT fk_rest_espacio FOREIGN KEY (id_espacio_implicado) REFERENCES espacios (id_espacio) ON DELETE CASCADE
 );
 
 CREATE TABLE IF NOT EXISTS historico_kpis (
@@ -333,9 +312,75 @@ CREATE TABLE IF NOT EXISTS bitacora_horarios (
 -- Los triggers los llaman para no repetir las reglas en INSERT y UPDATE.
 -- ---------------------------------------------------------------------
 
+-- Terreno compartido. Conservar los índices de exclusividad para las demás clases.
+SET @migrar_terreno = IF(EXISTS (
+  SELECT 1 FROM information_schema.columns WHERE table_schema=DATABASE()
+    AND table_name='celdas_horario' AND column_name='terreno'
+), 'SELECT 1',
+'ALTER TABLE celdas_horario
+ ADD COLUMN terreno BOOLEAN NOT NULL DEFAULT FALSE,
+ ADD COLUMN grupo_terreno INT GENERATED ALWAYS AS (IF(terreno,id_seccion,0)) VIRTUAL,
+ DROP INDEX conflicto_docente, DROP INDEX conflicto_espacio,
+ ADD UNIQUE KEY conflicto_docente (id_horario_maestro,id_dia,id_bloque,id_docente,grupo_terreno),
+ ADD UNIQUE KEY conflicto_espacio (id_horario_maestro,id_dia,id_bloque,id_espacio,grupo_terreno)');
+PREPARE migrar FROM @migrar_terreno;
+EXECUTE migrar;
+DEALLOCATE PREPARE migrar;
+
+SET @aula_opcional = IF(EXISTS (
+  SELECT 1 FROM information_schema.columns WHERE table_schema=DATABASE()
+    AND table_name='celdas_horario' AND column_name='id_espacio' AND is_nullable='NO'
+), 'ALTER TABLE celdas_horario MODIFY id_espacio INT NULL', 'SELECT 1');
+PREPARE migrar FROM @aula_opcional;
+EXECUTE migrar;
+DEALLOCATE PREPARE migrar;
+
+-- Compatibilidad con fichas agrupadas anteriormente como Planta.
+SET @unefa_carga_base = IF(
+  EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema=DATABASE()
+         AND table_name='docentes' AND column_name='carga_base'),
+  'SELECT 1',
+  'ALTER TABLE docentes ADD COLUMN carga_base TINYINT UNSIGNED NULL'
+);
+PREPARE unefa_migracion FROM @unefa_carga_base;
+EXECUTE unefa_migracion;
+DEALLOCATE PREPARE unefa_migracion;
+
+CREATE TABLE IF NOT EXISTS carga_lectiva_periodo (
+  id_periodo INT NOT NULL,
+  id_docente INT NOT NULL,
+  horas_lectivas TINYINT UNSIGNED NOT NULL,
+  PRIMARY KEY (id_periodo, id_docente),
+  FOREIGN KEY (id_periodo) REFERENCES periodos_academicos(id_periodo) ON DELETE CASCADE,
+  FOREIGN KEY (id_docente) REFERENCES docentes(id_docente) ON DELETE CASCADE
+);
+
+-- Modalidades de planta y contratación por hora.
+START TRANSACTION;
+INSERT INTO tipos_dedicacion (nombre, horas_minimas, horas_maximas) VALUES
+  ('Tiempo variable', 0, 10),
+  ('Medio tiempo', 0, 18),
+  ('Tiempo completo', 0, 30),
+  ('Dedicación exclusiva', 0, 36)
+AS nuevo ON DUPLICATE KEY UPDATE horas_minimas=0, horas_maximas=nuevo.horas_maximas;
+
+-- La versión anterior conservó el máximo de la modalidad original en carga_base.
+UPDATE docentes d JOIN tipos_dedicacion anterior ON anterior.id_dedicacion=d.id_dedicacion
+JOIN tipos_dedicacion modalidad ON modalidad.nombre=CASE d.carga_base
+  WHEN 21 THEN 'Medio tiempo' WHEN 18 THEN 'Medio tiempo'
+  WHEN 30 THEN 'Tiempo completo' WHEN 36 THEN 'Dedicación exclusiva' END
+SET d.carga_base=NULL, d.id_dedicacion=modalidad.id_dedicacion
+WHERE anterior.nombre='Planta';
+
+DELETE FROM tipos_dedicacion WHERE nombre='Planta' AND NOT EXISTS (
+  SELECT 1 FROM docentes d WHERE d.id_dedicacion=tipos_dedicacion.id_dedicacion
+);
+COMMIT;
+ALTER TABLE tipos_dedicacion MODIFY horas_maximas TINYINT NOT NULL;
+
 DELIMITER $$
 
-CREATE PROCEDURE IF NOT EXISTS sp_validar_celda (
+CREATE PROCEDURE IF NOT EXISTS sp_validar_bloque_semanal (
   IN p_horario   INT,
   IN p_dia       INT,
   IN p_bloque    INT,
@@ -343,19 +388,37 @@ CREATE PROCEDURE IF NOT EXISTS sp_validar_celda (
   IN p_materia   INT,
   IN p_docente   INT,
   IN p_espacio   INT,
-  IN p_excluir   INT
+  IN p_excluir   INT,
+  IN p_terreno   BOOLEAN
 )
 BEGIN
   DECLARE v_carrera_horario INT;
   DECLARE v_carrera_seccion INT;
   DECLARE v_carrera_materia INT;
   DECLARE v_n INT;
-  DECLARE v_max_horas TINYINT;
+  DECLARE v_max_horas INT;
   DECLARE v_horas_actuales INT;
   DECLARE v_disponible TINYINT;
 
   SELECT id_carrera INTO v_carrera_horario
-  FROM horarios_maestros WHERE id_horario_maestro = p_horario;
+  FROM horarios_maestros WHERE id_horario_maestro = p_horario FOR UPDATE;
+
+  IF p_terreno AND NOT EXISTS (
+    SELECT 1 FROM materias m CROSS JOIN bloques_horas b
+    WHERE m.id_materia=p_materia AND TRIM(m.nombre_asignatura) LIKE 'Defensa Integral%'
+      AND p_dia IN (2,4) AND b.id_bloque=p_bloque
+      AND (b.hora_inicio,b.hora_fin) IN (('07:00:00','07:45:00'),('07:45:00','08:30:00'))
+  ) THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Franja no válida para terreno de Defensa Integral.';
+  END IF;
+  IF EXISTS (
+    SELECT 1 FROM celdas_horario c WHERE c.id_horario_maestro=p_horario
+      AND c.id_dia=p_dia AND c.id_bloque=p_bloque AND c.id_celda<>p_excluir
+      AND (c.id_docente=p_docente OR c.id_espacio=p_espacio)
+      AND NOT (p_terreno AND c.terreno)
+  ) THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'El docente o espacio ya tiene otra clase en ese bloque.';
+  END IF;
 
   SELECT s.id_carrera INTO v_carrera_seccion
   FROM secciones sc JOIN semestres s ON s.id_semestre = sc.id_semestre
@@ -384,13 +447,6 @@ BEGIN
       SET MESSAGE_TEXT = 'Error: el docente no está habilitado para dictar esta materia.';
   END IF;
 
-  SELECT COUNT(*) INTO v_n FROM docentes_carreras
-  WHERE id_docente = p_docente AND id_carrera = v_carrera_horario;
-  IF v_n = 0 THEN
-    SIGNAL SQLSTATE '45000'
-      SET MESSAGE_TEXT = 'Error: el docente no pertenece a esta carrera.';
-  END IF;
-
   SELECT COUNT(*) INTO v_n
   FROM docentes d JOIN estatus_docentes e ON e.id_estatus_docente = d.id_estatus_docente
   WHERE d.id_docente = p_docente AND e.estatus = 'Activo' AND d.aprobado_desarrollo_docente = 1;
@@ -402,7 +458,9 @@ BEGIN
   SELECT COUNT(*) INTO v_n
   FROM espacios es JOIN estatus_espacios ee ON ee.id_estatus_espacio = es.id_estatus_espacio
   WHERE es.id_espacio = p_espacio AND ee.estatus = 'Activo';
-  IF v_n = 0 THEN
+  IF p_terreno AND p_espacio IS NOT NULL THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Terreno no reserva salón.';
+  ELSEIF NOT p_terreno AND v_n = 0 THEN
     SIGNAL SQLSTATE '45000'
       SET MESSAGE_TEXT = 'Error: el espacio no está activo.';
   END IF;
@@ -421,14 +479,17 @@ BEGIN
       SET MESSAGE_TEXT = 'Error: el docente no está disponible en ese día y bloque.';
   END IF;
 
-  SELECT td.horas_maximas INTO v_max_horas
+  SELECT LEAST(td.horas_maximas,COALESCE(cp.horas_lectivas,IF(td.nombre='Tiempo variable',0,td.horas_maximas)))
+    INTO v_max_horas
   FROM docentes d JOIN tipos_dedicacion td ON td.id_dedicacion = d.id_dedicacion
+  JOIN horarios_maestros hm ON hm.id_horario_maestro=p_horario
+  LEFT JOIN carga_lectiva_periodo cp ON cp.id_docente=d.id_docente AND cp.id_periodo=hm.id_periodo
   WHERE d.id_docente = p_docente;
 
-  SELECT COUNT(*) INTO v_horas_actuales FROM celdas_horario
+  SELECT COUNT(DISTINCT id_dia,id_bloque) INTO v_horas_actuales FROM celdas_horario
   WHERE id_horario_maestro = p_horario
     AND id_docente = p_docente
-    AND id_celda <> p_excluir;
+    AND id_celda <> p_excluir AND NOT (id_dia=p_dia AND id_bloque=p_bloque);
   IF v_horas_actuales + 1 > v_max_horas THEN
     SIGNAL SQLSTATE '45000'
       SET MESSAGE_TEXT = 'Error: el docente supera el máximo de horas semanales de su dedicación.';
@@ -472,22 +533,24 @@ END$$
 -- 9. TRIGGERS
 -- ---------------------------------------------------------------------
 
-CREATE TRIGGER IF NOT EXISTS trg_celdas_validar_bi
+DROP TRIGGER IF EXISTS trg_celdas_validar_bi$$
+CREATE TRIGGER trg_celdas_validar_bi
 BEFORE INSERT ON celdas_horario
 FOR EACH ROW
 BEGIN
-  CALL sp_validar_celda(NEW.id_horario_maestro, NEW.id_dia, NEW.id_bloque,
+  CALL sp_validar_bloque_semanal(NEW.id_horario_maestro, NEW.id_dia, NEW.id_bloque,
                         NEW.id_seccion, NEW.id_materia, NEW.id_docente,
-                        NEW.id_espacio, 0);
+                        NEW.id_espacio, 0, NEW.terreno);
 END$$
 
-CREATE TRIGGER IF NOT EXISTS trg_celdas_validar_bu
+DROP TRIGGER IF EXISTS trg_celdas_validar_bu$$
+CREATE TRIGGER trg_celdas_validar_bu
 BEFORE UPDATE ON celdas_horario
 FOR EACH ROW
 BEGIN
-  CALL sp_validar_celda(NEW.id_horario_maestro, NEW.id_dia, NEW.id_bloque,
+  CALL sp_validar_bloque_semanal(NEW.id_horario_maestro, NEW.id_dia, NEW.id_bloque,
                         NEW.id_seccion, NEW.id_materia, NEW.id_docente,
-                        NEW.id_espacio, OLD.id_celda);
+                        NEW.id_espacio, OLD.id_celda, NEW.terreno);
 END$$
 
 CREATE TRIGGER IF NOT EXISTS trg_materia_seccion_validar_bi
@@ -607,13 +670,11 @@ GRANT SELECT ON sistema_horarios_unefa.semestres TO rol_coordinador;
 GRANT SELECT ON sistema_horarios_unefa.periodos_academicos TO rol_coordinador;
 GRANT SELECT ON sistema_horarios_unefa.espacios TO rol_coordinador;
 GRANT SELECT ON sistema_horarios_unefa.docentes TO rol_coordinador;
-GRANT SELECT ON sistema_horarios_unefa.docentes_carreras TO rol_coordinador;
 GRANT SELECT ON sistema_horarios_unefa.docentes_materias TO rol_coordinador;
 GRANT SELECT ON sistema_horarios_unefa.materias TO rol_coordinador;
 GRANT SELECT ON sistema_horarios_unefa.variaciones_docentes TO rol_coordinador;
 GRANT SELECT ON sistema_horarios_unefa.historico_kpis TO rol_coordinador;
 GRANT SELECT ON sistema_horarios_unefa.reportes_sistema TO rol_coordinador;
-GRANT SELECT ON sistema_horarios_unefa.restricciones_manuales TO rol_coordinador;
 GRANT SELECT ON sistema_horarios_unefa.secciones TO rol_coordinador;
 GRANT SELECT ON sistema_horarios_unefa.materia_seccion TO rol_coordinador;
 GRANT SELECT ON sistema_horarios_unefa.celdas_horario TO rol_coordinador;
@@ -624,7 +685,6 @@ GRANT INSERT, UPDATE, DELETE ON sistema_horarios_unefa.materia_seccion TO rol_co
 GRANT INSERT, UPDATE, DELETE ON sistema_horarios_unefa.celdas_horario TO rol_coordinador;
 GRANT INSERT, UPDATE, DELETE ON sistema_horarios_unefa.horarios_maestros TO rol_coordinador;
 GRANT INSERT, UPDATE, DELETE ON sistema_horarios_unefa.disponibilidad_docentes TO rol_coordinador;
-GRANT INSERT, UPDATE, DELETE ON sistema_horarios_unefa.restricciones_manuales TO rol_coordinador;
 GRANT INSERT, UPDATE, DELETE ON sistema_horarios_unefa.reportes_sistema TO rol_coordinador;
 GRANT INSERT, UPDATE, DELETE ON sistema_horarios_unefa.historico_kpis TO rol_coordinador;
 -- El coordinador no tiene acceso a usuarios ni a la bitácora.
@@ -636,7 +696,7 @@ GRANT INSERT, UPDATE, DELETE ON sistema_horarios_unefa.historico_kpis TO rol_coo
 
 -- ---------------------------------------------------------------------
 -- 11. Catálogos fijos (solo estructura: estatus, turnos, bloques, días y dedicaciones).
--- Carreras, semestres, docentes, materias, espacios, secciones y restricciones
+-- Carreras, semestres, docentes, materias, espacios y secciones
 -- se registran desde el sistema.
 -- ---------------------------------------------------------------------
 
@@ -652,7 +712,7 @@ INSERT INTO turnos_academicos (id_turno, nombre_turno, hora_inicio, hora_fin) VA
   (2, 'Vespertino', '13:00', '17:30')
 ON DUPLICATE KEY UPDATE id_turno = turnos_academicos.id_turno;
 
--- Diurno: 4 bloques (7:00–10:00) + 3 bloques (10:00–12:15), de 45 min
+-- Diurno de 07:00 a 13:00. El octavo bloque se agrega al final para conservar los identificadores.
 INSERT INTO bloques_horas (id_turno, numero_bloque, hora_inicio, hora_fin) VALUES
   (1, 1, '07:00', '07:45'),
   (1, 2, '07:45', '08:30'),
@@ -670,17 +730,16 @@ INSERT INTO bloques_horas (id_turno, numero_bloque, hora_inicio, hora_fin) VALUE
   (2, 6, '16:45', '17:30')
 ON DUPLICATE KEY UPDATE id_turno = bloques_horas.id_turno;
 
+UPDATE turnos_academicos SET hora_fin='13:00' WHERE nombre_turno='Diurno' AND hora_fin='12:15';
+INSERT INTO bloques_horas (id_turno,numero_bloque,hora_inicio,hora_fin)
+SELECT t.id_turno,8,'12:15','13:00' FROM turnos_academicos t
+WHERE t.nombre_turno='Diurno' AND NOT EXISTS (
+  SELECT 1 FROM bloques_horas b WHERE b.hora_inicio='12:15' AND b.hora_fin='13:00'
+);
+
 INSERT INTO dias_semana (id_dia, nombre_dia) VALUES
   (1, 'Lunes'), (2, 'Martes'), (3, 'Miércoles'), (4, 'Jueves'), (5, 'Viernes'), (6, 'Sábado')
 ON DUPLICATE KEY UPDATE id_dia = dias_semana.id_dia;
-
--- horas_maximas según reglas del coordinador. Dedicación exclusiva: en la práctica 12–18 h.
-INSERT INTO tipos_dedicacion (nombre, horas_minimas, horas_maximas) VALUES
-  ('Tiempo variable', 0, 10),
-  ('Medio tiempo', 18, 21),
-  ('Tiempo completo', 30, 30),
-  ('Dedicación exclusiva', 12, 36)
-ON DUPLICATE KEY UPDATE nombre = tipos_dedicacion.nombre;
 
 -- Actualización de la planificación por período. Ejecutar como script completo.
 -- Conserva las secciones anteriores con id_periodo NULL para consultar sus horarios y poder copiarlas.
@@ -743,11 +802,11 @@ CREATE TABLE IF NOT EXISTS variacion_bloques (
   docente_anterior INT NULL,
   dia_anterior INT NOT NULL,
   bloque_anterior INT NOT NULL,
-  espacio_anterior INT NOT NULL,
+  espacio_anterior INT NULL,
   id_docente INT NULL,
   id_dia INT NOT NULL,
   id_bloque INT NOT NULL,
-  id_espacio INT NOT NULL,
+  id_espacio INT NULL,
   PRIMARY KEY(id_variacion,id_celda),
   FOREIGN KEY (id_variacion) REFERENCES variaciones_docentes(id_variacion),
   FOREIGN KEY (id_celda) REFERENCES celdas_horario(id_celda),
@@ -760,6 +819,14 @@ CREATE TABLE IF NOT EXISTS variacion_bloques (
   FOREIGN KEY (id_dia) REFERENCES dias_semana(id_dia),
   FOREIGN KEY (id_bloque) REFERENCES bloques_horas(id_bloque)
 );
+
+SET @aula_variacion = IF(EXISTS (
+  SELECT 1 FROM information_schema.columns WHERE table_schema=DATABASE()
+    AND table_name='variacion_bloques' AND column_name IN ('id_espacio','espacio_anterior') AND is_nullable='NO'
+), 'ALTER TABLE variacion_bloques MODIFY espacio_anterior INT NULL, MODIFY id_espacio INT NULL', 'SELECT 1');
+PREPARE migrar FROM @aula_variacion;
+EXECUTE migrar;
+DEALLOCATE PREPARE migrar;
 
 SET @unefa_alter_aula_obligatoria = IF(
   EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema = 'sistema_horarios_unefa'
@@ -787,17 +854,6 @@ SET @unefa_alter_secciones = IF(
    ADD CONSTRAINT fk_secciones_periodo FOREIGN KEY (id_periodo) REFERENCES periodos_academicos (id_periodo)'
 );
 PREPARE unefa_migracion FROM @unefa_alter_secciones;
-EXECUTE unefa_migracion;
-DEALLOCATE PREPARE unefa_migracion;
-
-SET @unefa_alter_restricciones = IF(
-  EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema = 'sistema_horarios_unefa'
-         AND table_name = 'restricciones_manuales' AND column_name = 'id_periodo'),
-  'SELECT ''Restricciones por período: ya actualizado'' AS resultado',
-  'ALTER TABLE sistema_horarios_unefa.restricciones_manuales ADD COLUMN id_periodo INT NULL,
-   ADD CONSTRAINT fk_rest_periodo FOREIGN KEY (id_periodo) REFERENCES periodos_academicos (id_periodo)'
-);
-PREPARE unefa_migracion FROM @unefa_alter_restricciones;
 EXECUTE unefa_migracion;
 DEALLOCATE PREPARE unefa_migracion;
 
@@ -893,20 +949,6 @@ LEFT JOIN sistema_horarios_unefa.espacios AS destino ON destino.codigo_aula = or
 LEFT JOIN sistema_horarios_unefa.estatus_espacios AS estado
   ON estado.id_estatus_espacio = destino.id_estatus_espacio
 ORDER BY origen.codigo;
-
-CREATE TABLE IF NOT EXISTS carga_lectiva_periodo (
-  id_periodo INT NOT NULL,
-  id_docente INT NOT NULL,
-  horas_lectivas TINYINT UNSIGNED NOT NULL,
-  PRIMARY KEY (id_periodo, id_docente),
-  FOREIGN KEY (id_periodo) REFERENCES periodos_academicos(id_periodo) ON DELETE CASCADE,
-  FOREIGN KEY (id_docente) REFERENCES docentes(id_docente) ON DELETE CASCADE
-);
-
-CREATE TABLE IF NOT EXISTS docencia_compartida (
-  id_ms INT PRIMARY KEY,
-  FOREIGN KEY (id_ms) REFERENCES materia_seccion(id_ms) ON DELETE CASCADE
-);
 
 CREATE TABLE IF NOT EXISTS responsables_espacios (
   id_espacio INT PRIMARY KEY,
@@ -1099,13 +1141,11 @@ GRANT INSERT ON sistema_horarios_unefa.periodos_academicos TO rol_coordinador;
 GRANT INSERT, UPDATE ON sistema_horarios_unefa.semestres TO rol_coordinador;
 GRANT INSERT, UPDATE ON sistema_horarios_unefa.materias TO rol_coordinador;
 GRANT INSERT, UPDATE ON sistema_horarios_unefa.docentes TO rol_coordinador;
-GRANT INSERT ON sistema_horarios_unefa.docentes_carreras TO rol_coordinador;
 GRANT INSERT, UPDATE, DELETE ON sistema_horarios_unefa.docentes_materias TO rol_coordinador;
 GRANT INSERT, UPDATE ON sistema_horarios_unefa.espacios TO rol_coordinador;
 GRANT SELECT, INSERT ON sistema_horarios_unefa.responsables_espacios TO rol_coordinador;
 GRANT SELECT, INSERT, UPDATE ON sistema_horarios_unefa.carga_lectiva_periodo TO rol_coordinador;
-GRANT SELECT, INSERT, UPDATE, DELETE ON sistema_horarios_unefa.docencia_compartida TO rol_coordinador;
-GRANT EXECUTE ON PROCEDURE sistema_horarios_unefa.sp_validar_celda TO rol_coordinador;
+GRANT EXECUTE ON PROCEDURE sistema_horarios_unefa.sp_validar_bloque_semanal TO rol_coordinador;
 
 -- Solo se registran las excepciones. Los bloques anteriores se muestran como presenciales.
 CREATE TABLE IF NOT EXISTS bloques_solo_siceu (

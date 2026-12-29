@@ -27,7 +27,9 @@ def cuadricula(filas):
     for f in filas:
         franja = (f["hora_inicio"], f["hora_fin"])
         dias = semana.setdefault(franja, [""] * len(DIAS))
-        dias[f["id_dia"] - 1] = f"{f['nombre_asignatura']} · {f['codigo_grupo']} · {f['docente']} · {f['codigo_aula']}"
+        indice = f["id_dia"] - 1
+        clase = f"{f.get('nombre_clase', f['nombre_asignatura'])} · {f['codigo_grupo']} · {f['docente']} · {f['codigo_aula']}"
+        dias[indice] = " / ".join(filter(None, (dias[indice], clase)))
     return [(f"{hora(a)}–{hora(b)}", *dias) for (a,b), dias in sorted(semana.items())]
 
 
@@ -62,7 +64,7 @@ def destinatarios_reporte(filas, tipo):
             opciones[f["codigo_grupo"]] = ("id_seccion", f["id_seccion"])
         elif tipo == "docente" and f["id_docente"] is not None:
             opciones[f"{f['docente']} · {f['cedula']}"] = ("id_docente", f["id_docente"])
-        elif tipo == "aula":
+        elif tipo == "aula" and f["id_espacio"] is not None:
             opciones[f["codigo_aula"]] = ("id_espacio", f["id_espacio"])
     return {**dict(sorted(opciones.items())), "Toda la carrera": (None, None)}
 
@@ -105,7 +107,7 @@ def vista_reportes(padre, contexto, tipo="sección", presencial=True):
         visibles[:] = [f for f in seleccion if modalidad.current() == 0 or f["presencial"]]
         datos[:] = [
             (f["nombre_dia"], f"{hora(f['hora_inicio'])}–{hora(f['hora_fin'])}", f["codigo_grupo"],
-             f["nombre_asignatura"], f["docente"], f["codigo_aula"])
+             f.get("nombre_clase", f["nombre_asignatura"]), f["docente"], f["codigo_aula"])
             for f in visibles
         ]
         llenar(vista, enumerate(datos))

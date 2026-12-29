@@ -27,7 +27,7 @@ class SustitucionesTest(TestCase):
         salones = {1: dict(planta=2, tipo_espacio="Aula"), 2: dict(planta=1, tipo_espacio="Laboratorio")}
         s = Solicitud(9, INICIO, None, 1, 3, frozenset({1}), "Retiro")
         self.e = Escenario(s, {f["id_celda"]: f for f in clases}, [clases], {1, 2}, docentes,
-                           {(i, *k) for i in docentes for k in franjas}, salones, franjas, [])
+                           {(i, *k) for i in docentes for k in franjas}, salones, franjas)
 
     def test_directa_respeta_la_publicacion(self):
         self.assertEqual(self.e.candidatos(), [(3, "3", 3, 1)])
@@ -96,10 +96,10 @@ class SustitucionesTest(TestCase):
         self.e.docentes[3]["carga"] = 1
         self.assertEqual(self.e.candidatos(), [])
 
-    def test_bloqueo_y_laboratorio(self):
+    def test_disponibilidad_y_laboratorio(self):
         self.e.propios[1]["horas_laboratorio"] = 1
         self.e.solicitud = replace(self.e.solicitud, nivel=2)
-        self.e.reglas.append(dict(tipo_restriccion="Dura", dia=1, bloque=1, id_docente=3, id_espacio=None))
+        self.e.disponibles.remove((3, 1, 1))
         self.assertEqual(self.e.proponer(), {1: (3, 1, 3, 2)})
 
     def test_continuidad_con_otra_clase_fija(self):

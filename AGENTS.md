@@ -11,6 +11,8 @@ Este archivo se aplica a todo el repositorio `generador_horarios`. El proyecto e
 
 ## Mapa del proyecto
 
+Defensa Integral de la Nación I a VIII conserva una materia de cuatro bloques por sección. En `unefa/distribucion.py` se exige terreno martes o jueves de 07:00 a 08:30 y teoría en dos bloques consecutivos en otro día. Deriva los rótulos antes de filtrar las clases.
+
 | Ruta | Responsabilidad |
 |---|---|
 | `app.py`, `login.py` | Lanzadores desde la raíz |
@@ -26,6 +28,8 @@ Este archivo se aplica a todo el repositorio `generador_horarios`. El proyecto e
 | `unefa/vistas/sustituciones.py`, `vigencia.py` | Solicitudes de sustitución y selector de fecha del visor y los reportes |
 | `unefa/distribucion.py` | Continuidad diaria por materia, huecos de estudiantes e indicadores por propuesta |
 | `unefa/vistas/visor_horarios.py`, `reportes.py` | Consulta de horarios y exportación en PDF y CSV |
+| `unefa/vistas/botones.py` | Estilos y transiciones de los botones. Usa `Primary.TButton` para acciones principales y `Danger.TButton` para eliminar. |
+| `unefa/vistas/semana.py` | Cuadrícula semanal compartida. El generador y el visor agrupan clases contiguas. Disponibilidad mantiene cada bloque seleccionable por separado. |
 | `base_de_datos/sistema_horarios_unefa.sql` | Instalación y actualización de MySQL, procedimientos y validaciones |
 | `tests/` | Pruebas con `unittest` |
 
@@ -36,13 +40,14 @@ Este archivo se aplica a todo el repositorio `generador_horarios`. El proyecto e
 - En esta extensión se trabaja con secciones regulares `S` y diurnas `D1`, `D2`, `D3`, etc. No ofrecer `N1` ni `F1`. Una misma sección diurna puede recibir clases por la mañana y por la tarde. Los bloques de MySQL llamados `Diurno` y `Vespertino` representan esas dos franjas.
 - Una sección pertenece a un semestre de una carrera y a un período. Se puede repetir `D1` en otro semestre y reutilizar el código completo en otro período. Usa los identificadores de base de datos en las relaciones y conserva el historial.
 - La creación por lotes muestra los primeros números libres, incluidos en la comprobación los grupos inactivos. Revalida la selección al guardar y crea todo el lote en una transacción. La carga de materias del semestre viene marcada por defecto. Mantén la protección de secciones con horarios guardados.
-- Distingue habilitación del docente para una materia, preferencia de docente por sección, disponibilidad confirmada y carga semanal. Una preferencia no obliga al generador a elegir a ese docente. La docencia compartida se habilita por asignación.
+- Distingue habilitación del docente para una materia, preferencia de docente por sección, disponibilidad confirmada y carga semanal. Una preferencia no obliga al generador a elegir a ese docente. El generador debe asignar un único responsable por materia y sección, sin sumar la disponibilidad de varios candidatos.
 - La extensión ocupa un edificio de dos plantas. La columna virtual `espacios.planta` se deriva de `nombre_ubicacion` (1-XX abajo, 2-XX arriba). El código SICEU es independiente. `docentes.requiere_planta_baja` exige planta 1 en generación, ajustes y publicación. Una planta desconocida no cumple esa condición. No guardes motivos médicos.
 - Para clases consecutivas de la misma sección y día, prioriza conservar el salón y luego la planta. El aula base sigue siendo una preferencia. La segunda pasada del optimizador conserva docentes y horas y puede devolver el borrador inicial si agota el tiempo.
-- Exige una sola secuencia continua por materia, sección y día, comprobando la hora de fin e inicio real. El receso de mediodía rompe la continuidad. Penaliza los bloques lectivos libres internos por sección y día, y en menor medida las clases de tarde. Conserva ambas preferencias flexibles.
-- El salón obligatorio opcional se guarda en `materia_seccion.id_aula_obligatoria`. Respétalo al generar, ajustar, copiar y publicar. Si se fija, rige para todos los bloques de esa asignación y debe ser compatible con la accesibilidad y las prácticas.
+- Exige al menos dos materias distintas por sección en cada día lectivo y una sola secuencia continua de al menos dos bloques por materia y día. Las asignaturas de un único bloque semanal (Seminario I y II) se colocan pegadas a otra clase. El bloque de 12:15 a 13:00 es lectivo. Minimiza los huecos, con un máximo de dos bloques libres consecutivos. Prioriza la mañana y evita especialmente el sábado desde las 13:00 como preferencia flexible.
+- Solo las sesiones de terreno pueden compartir docente entre secciones distintas. Guarda terreno con id_espacio nulo y muestra Patio sin registrarlo ni reservar un salón. Cuenta una vez cada bloque simultáneo del profesor. Mantén sincronizados el motor, las sustituciones y la validación de MySQL mediante `celdas_horario.terreno` y `sp_validar_bloque_semanal`.
+- El salón obligatorio opcional se guarda en `materia_seccion.id_aula_obligatoria`. Respétalo al generar, ajustar, copiar y publicar. Si se fija, rige para los bloques de esa asignación que utilizan salón y debe ser compatible con la accesibilidad y las prácticas.
 - Genera entre una y tres propuestas distintas por sección, materia, día y bloque. Las propuestas son temporales. Guarda únicamente la elegida tras la confirmación del usuario. No confundas los huecos de estudiantes de la comparación con las horas muertas docentes del histórico.
-- Respeta los cruces de sección, docente y aula, las horas de laboratorio, las restricciones y los horarios de otras carreras. El diagnóstico comprueba los datos de partida. El motor determina si existe un horario compatible.
+- Respeta los cruces de sección, docente y aula, las horas de laboratorio, la disponibilidad y la accesibilidad y los horarios de otras carreras. El diagnóstico comprueba los datos de partida. El motor determina si existe un horario compatible.
 - El flujo es **Borrador → Revisado → Publicado**. Los ajustes y la selección de horas presenciales se hacen en borrador. Los bloques «Solo SICEU» siguen reservando aula y carga docente. Los reportes publicados permiten filtrar por sección, docente y aula o exportar toda la carrera.
 - En **Gestión docente → Sustituciones docentes** ambas cuentas gestionan solicitudes en su carrera y período sobre la última publicación. Conserva intactas las celdas originales. Guarda los cambios por bloque y aplica únicamente los aprobados, con fechas inclusivas. Las vacantes conservan aula y sección. Usa motivos administrativos sin información clínica.
 - Valida de nuevo el origen y los recursos al registrar y al aprobar bajo el bloqueo del período. Comprueba cada tramo de vigencia y la reincorporación. Solo el nivel 3 permite mover otras materias de las mismas secciones con confirmación. Para las demás carreras reserva la unión de los cruces y considera la carga semanal máxima simultánea.
@@ -51,10 +56,12 @@ Este archivo se aplica a todo el repositorio `generador_horarios`. El proyecto e
 
 - El superadministrador puede gestionar usuarios, carreras, períodos y la planificación completa de cualquier carrera seleccionada, incluidas las secciones y la publicación de horarios.
 - Cada coordinador trabaja en su carrera asignada. Mantén las comprobaciones de `Contexto`, los filtros por carrera y período y la protección de recursos compartidos al guardar. Ocultar botones por sí solo no controla el acceso.
-- En **Docentes → Habilitar materia** filtra por semestre, carrera vinculada al docente y materia. Revalida la carrera autorizada, la vinculación y el semestre de la materia antes de guardar o retirar la habilitación.
+- Tiempo variable se paga por hora y requiere carga por docente y período, con máximo de 10 bloques semanales. Planta incluye Medio tiempo (18), Tiempo completo (30) y Dedicación exclusiva (36). Respeta cargas menores por período en todas las carreras.
+- Docentes es un catálogo global. Habilita por materia del pénsum, sin asociación a carrera. Revalida carrera y semestre. Los coordinadores solo habilitan materias de su carrera y modifican disponibilidad y carga de docentes habilitados en ella. Los dos valores son comunes por docente y período. Reserva al superadministrador la edición de fichas compartidas o sin habilitaciones.
 - Conserva el **Panel principal** con su guía de diez pasos y las categorías desplegables de Gestión académica, Gestión docente, Infraestructura, Planificación, Reportes y Administración. Las secciones se crean en **Gestión académica → Secciones → Crear secciones**.
 - Al modificar rutas, revisa `GRUPOS` en el menú, el registro de vistas en `unefa/app.py` y los accesos desde el panel y Validación de datos. Prueba ambos roles y el tamaño mínimo de ventana de 1010 × 660.
 - Usa Tkinter y ttk con el estilo institucional existente. Respeta las preferencias locales en `.preferencias/`. Programa animaciones mediante `after`, cancela las pendientes al destruir los controles y evita bloquear el hilo gráfico. La generación corre en segundo plano.
+- Las listas `ttk.Combobox` comparten las animaciones de apertura y cierre en `unefa/vistas/interfaz.py`. En Windows se libera el foco antes del fundido de cierre. Conserva los enlaces nativos y evita registrar la animación por duplicado al cambiar de cuenta.
 - Abre los formularios modales con `dialogo` de `unefa/vistas/interfaz.py`. Se muestran centrados sobre la ventana que los abrió tras calcular su tamaño. En Windows respeta el área de trabajo del monitor de esa ventana.
 - Usa `avisar_seleccion` cuando una acción requiera una fila y falte la selección. En los catálogos separa las acciones por fila de las generales, como Copiar período, que funcionan sin selección.
 - Reutiliza `interruptor` de `unefa/vistas/interfaz.py` con los ajustes de animación de la cuenta. Si se vuelve a pulsar durante la transición, continúa desde la posición visible. En Docentes los cambios se aplican al pulsar Guardar. El interruptor global de sustituciones se aplica al instante.

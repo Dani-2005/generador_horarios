@@ -35,7 +35,12 @@ class Catalogo:
 
 
 FUENTES = {
-    "dedicacion": "SELECT id_dedicacion, nombre FROM tipos_dedicacion ORDER BY id_dedicacion",
+    "dedicacion": """SELECT id_dedicacion,
+                            IF(nombre='Tiempo variable', 'Tiempo variable · Por hora · Máx. 10 h',
+                               CONCAT('Planta · ',nombre,' · ',horas_maximas,' h'))
+                     FROM tipos_dedicacion
+                     WHERE nombre IN ('Tiempo variable','Medio tiempo','Tiempo completo','Dedicación exclusiva')
+                     ORDER BY nombre='Tiempo variable' DESC, horas_maximas""",
     "estatus_docente": "SELECT id_estatus_docente, estatus FROM estatus_docentes ORDER BY id_estatus_docente",
     "estatus_espacio": "SELECT id_estatus_espacio, estatus FROM estatus_espacios ORDER BY id_estatus_espacio",
     "estatus_seccion": "SELECT id_estatus_seccion, estatus FROM estatus_secciones ORDER BY id_estatus_seccion",
@@ -193,6 +198,8 @@ def vista_catalogo(padre, contexto, catalogo, acciones=None, mostrar_titulo=True
                     datos["id_carrera"] = contexto.carrera
                 if catalogo.tabla == "docentes":
                     datos["cedula"] = datos["cedula"].upper()
+                    if pk is not None and datos["id_dedicacion"] != actual["id_dedicacion"]:
+                        datos["carga_base"] = None
                 if catalogo.tabla == "espacios" and any(
                     datos[campo] is not None and datos[campo] < 0
                     for campo in ("capacidad_normal", "capacidad_actual")
@@ -205,10 +212,8 @@ def vista_catalogo(padre, contexto, catalogo, acciones=None, mostrar_titulo=True
                     with transaccion() as cursor:
                         cursor.execute(f"INSERT INTO {catalogo.tabla} ({', '.join(datos)}) VALUES ({marcas})",
                                        tuple(datos.values()))
-                        if contexto.carrera and catalogo.tabla in ("docentes", "espacios"):
-                            enlace, clave = (("docentes_carreras", "id_docente") if catalogo.tabla == "docentes"
-                                             else ("responsables_espacios", "id_espacio"))
-                            cursor.execute(f"INSERT INTO {enlace} ({clave}, id_carrera) VALUES (%s, %s)",
+                        if contexto.carrera and catalogo.tabla == "espacios":
+                            cursor.execute("INSERT INTO responsables_espacios (id_espacio, id_carrera) VALUES (%s, %s)",
                                            (cursor.lastrowid, contexto.carrera))
                 else:
                     cambios = ", ".join(f"{nombre} = %s" for nombre in datos)
@@ -219,10 +224,17 @@ def vista_catalogo(padre, contexto, catalogo, acciones=None, mostrar_titulo=True
                             cursor.execute(sql, (*datos.values(), pk))
                     elif not contexto.usuario.administrador and catalogo.tabla in ("docentes", "espacios"):
                         with transaccion() as cursor:
-                            enlace = "docentes_carreras" if catalogo.tabla == "docentes" else "responsables_espacios"
-                            cursor.execute(f"SELECT id_carrera FROM {enlace} WHERE {catalogo.pk} = %s FOR UPDATE", (pk,))
+                            if catalogo.tabla == "docentes":
+                                cursor.execute("SELECT id_docente FROM docentes WHERE id_docente=%s FOR UPDATE", (pk,))
+                                cursor.fetchone()
+                                cursor.execute("""SELECT s.id_carrera FROM docentes_materias dm
+                                                  JOIN materias m USING (id_materia)
+                                                  JOIN semestres s USING (id_semestre)
+                                                  WHERE dm.id_docente=%s FOR UPDATE""", (pk,))
+                            else:
+                                cursor.execute("SELECT id_carrera FROM responsables_espacios WHERE id_espacio=%s FOR UPDATE", (pk,))
                             if {fila["id_carrera"] for fila in cursor.fetchall()} != {contexto.carrera}:
-                                raise ValueError("Este registro es compartido. Solicita el cambio al superadministrador.")
+                                raise ValueError("Solo puedes editar registros exclusivos de tu carrera. Solicita el cambio al superadministrador.")
                             cursor.execute(sql, (*datos.values(), pk))
                     else:
                         escribir(sql, (*datos.values(), pk))
@@ -245,7 +257,7 @@ def vista_catalogo(padre, contexto, catalogo, acciones=None, mostrar_titulo=True
     if puede_editar:
         ttk.Button(barra, text="Editar", command=editar_seleccion).pack(side="left", padx=3)
         if contexto.usuario.administrador or catalogo.por_periodo:
-            ttk.Button(barra, text="Eliminar", command=eliminar).pack(side="left", padx=3)
+            ttk.Button(barra, text="Eliminar", style="Danger.TButton", command=eliminar).pack(side="left", padx=3)
         vista.bind("<Double-1>", lambda evento: editar_seleccion() if vista.identify_row(evento.y) else None)
     if acciones:
         for etiqueta, accion in acciones:

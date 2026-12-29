@@ -58,7 +58,7 @@ def vista_configuracion(padre, contexto, ajustes):
     tarjeta.pack(fill="x")
     ttk.Label(tarjeta, text="Interfaz y reportes en este equipo", style="CardTitle.TLabel").pack(anchor="w")
     animar = BooleanVar(value=ajustes["animaciones"])
-    ttk.Checkbutton(tarjeta, text="Animar el menú, los interruptores y las transiciones entre pantallas", variable=animar,
+    ttk.Checkbutton(tarjeta, text="Animar botones, menú, listas, interruptores y cambios de pantalla", variable=animar,
                     style="Login.TCheckbutton").pack(anchor="w", pady=14)
     ttk.Label(tarjeta, text="Vista inicial de los reportes", style="Card.TLabel").pack(anchor="w")
     modo = ttk.Combobox(tarjeta, values=VISTAS, state="readonly", width=33)

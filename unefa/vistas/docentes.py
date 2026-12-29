@@ -3,7 +3,7 @@ from mysql.connector import Error
 
 from unefa.vistas.catalogos import Campo, Catalogo, vista_catalogo
 from unefa.conexion import consultar, transaccion
-from unefa.vistas.interfaz import dialogo, informar_error, opciones
+from unefa.vistas.interfaz import dialogo, informar_error, llenar, opciones, tabla
 
 
 DOCENTES = Catalogo(
@@ -18,16 +18,16 @@ DOCENTES = Catalogo(
      Campo("aprobado_desarrollo_docente", "Aprobado por Desarrollo Docente", "bool"),
      Campo("requiere_planta_baja", "Requiere clases en planta baja", "bool")),
     (("cedula", "Cédula", 100), ("nombre_completo", "Docente", 225),
-     ("dedicacion", "Dedicación", 145), ("aprobacion", "Aprobado", 86), ("estatus", "Estatus", 86)),
+     ("dedicacion", "Dedicación", 235), ("aprobacion", "Aprobado", 86), ("estatus", "Estatus", 86)),
     """SELECT d.*, CONCAT_WS(' ', primer_nombre, segundo_nombre, primer_apellido, segundo_apellido)
-       AS nombre_completo, t.nombre AS dedicacion, e.estatus,
+       AS nombre_completo, IF(t.nombre='Tiempo variable','Tiempo variable · Por hora',
+                           CONCAT('Planta · ',t.nombre)) AS dedicacion, e.estatus,
        IF(aprobado_desarrollo_docente = 1, 'Sí', 'No') AS aprobacion
        FROM docentes d
-       LEFT JOIN docentes_carreras dc ON dc.id_docente = d.id_docente AND dc.id_carrera = %s
        JOIN tipos_dedicacion t ON t.id_dedicacion = d.id_dedicacion
        JOIN estatus_docentes e ON e.id_estatus_docente = d.id_estatus_docente
-       ORDER BY dc.id_carrera IS NULL, d.primer_apellido, d.primer_nombre""",
-    True, "SELECT 1 FROM celdas_horario WHERE id_docente = %s LIMIT 1",
+       ORDER BY d.primer_apellido, d.primer_nombre""",
+    False, "SELECT 1 FROM celdas_horario WHERE id_docente = %s LIMIT 1",
 )
 
 
@@ -35,15 +35,15 @@ def oferta_docente(contexto, docente):
     """Carga las opciones una vez para que los filtros se apliquen de inmediato."""
     sql = """SELECT c.id_carrera, c.nombre_carrera, s.numero_semestre,
                     m.id_materia, m.codigo_materia, m.nombre_asignatura,
+                    CONCAT_WS(' ', d.primer_nombre, d.primer_apellido) AS nombre_docente,
                     dm.id_materia IS NOT NULL AS habilitada
-             FROM docentes_carreras dc JOIN carreras c USING (id_carrera)
-             LEFT JOIN semestres s USING (id_carrera)
-             LEFT JOIN materias m USING (id_semestre)
-             LEFT JOIN docentes_materias dm ON dm.id_docente=dc.id_docente AND dm.id_materia=m.id_materia
-             WHERE dc.id_docente=%s"""
+             FROM carreras c JOIN semestres s USING (id_carrera)
+             JOIN materias m USING (id_semestre)
+             JOIN docentes d ON d.id_docente=%s
+             LEFT JOIN docentes_materias dm ON dm.id_docente=d.id_docente AND dm.id_materia=m.id_materia"""
     args = (docente,)
     if not contexto.usuario.administrador:
-        sql += " AND dc.id_carrera=%s"
+        sql += " WHERE c.id_carrera=%s"
         args += (contexto.carrera,)
     return consultar(sql + " ORDER BY c.nombre_carrera, m.nombre_asignatura", args)
 
@@ -52,14 +52,12 @@ def guardar_habilitacion(contexto, docente, semestre, carrera, materia, habilita
     if not contexto.usuario.administrador and carrera != contexto.carrera:
         raise ValueError("Solo puedes gestionar materias de tu carrera.")
     with transaccion() as cursor:
-        cursor.execute(
-            """SELECT 1 FROM docentes_carreras dc JOIN semestres s USING (id_carrera)
-               JOIN materias m USING (id_semestre)
-               WHERE dc.id_docente=%s AND dc.id_carrera=%s AND s.numero_semestre=%s AND m.id_materia=%s
-               FOR SHARE""", (docente, carrera, semestre, materia),
-        )
+        sql = """SELECT 1 FROM docentes d CROSS JOIN semestres s
+                 JOIN materias m ON m.id_semestre=s.id_semestre
+                 WHERE d.id_docente=%s AND s.id_carrera=%s AND s.numero_semestre=%s AND m.id_materia=%s"""
+        cursor.execute(sql + " FOR SHARE", (docente, carrera, semestre, materia))
         if not cursor.fetchone():
-            raise ValueError("Revisa la vinculación del docente, el semestre y la materia seleccionada.")
+            raise ValueError("Revisa el docente, la carrera, el semestre y la materia seleccionada.")
         if habilitar:
             cursor.execute(
                 """INSERT INTO docentes_materias (id_docente, id_materia) VALUES (%s, %s)
@@ -80,30 +78,29 @@ def guardar_habilitacion(contexto, docente, semestre, carrera, materia, habilita
 
 def vista_docentes(padre, contexto, ajustes=None):
     catalogo = DOCENTES
-    if not contexto.usuario.administrador:
-        from dataclasses import replace
-        catalogo = replace(DOCENTES, consulta=DOCENTES.consulta.replace(
-            "ORDER BY dc.id_carrera IS NULL,", "WHERE dc.id_carrera IS NOT NULL ORDER BY",
-        ))
-    if contexto.usuario.administrador:
-        acciones = (("Vincular a carrera", lambda pk, cargar: vincular(pk, cargar)),
-                    ("Habilitar materia", lambda pk, cargar: habilitar(pk, cargar)))
-    else:
-        acciones = (("Habilitar materia", lambda pk, cargar: habilitar(pk, cargar)),)
 
-    def vincular(pk, cargar):
-        if not pk:
-            return
+    def ver_habilitadas(pk, _cargar):
         try:
-            with transaccion() as cursor:
-                cursor.execute("SELECT 1 FROM docentes_carreras WHERE id_docente = %s AND id_carrera = %s",
-                               (pk, contexto.carrera))
-                if not cursor.fetchone():
-                    cursor.execute("INSERT INTO docentes_carreras (id_docente, id_carrera) VALUES (%s, %s)",
-                                   (pk, contexto.carrera))
-            cargar()
+            oferta = oferta_docente(contexto, pk)
+            filas = [f for f in oferta if f["habilitada"]]
         except Error as error:
             informar_error(padre, error)
+            return
+        nombre = f" · {oferta[0]['nombre_docente']}" if oferta else ""
+        ventana, cuerpo = dialogo(padre, "Materias habilitadas" + nombre)
+        if filas:
+            filas.sort(key=lambda f: (f["nombre_carrera"], f["numero_semestre"], f["nombre_asignatura"]))
+            marco, vista = tabla(cuerpo, (
+                ("materia", "Materia", 320), ("codigo", "Código", 115),
+                ("semestre", "Semestre", 100), ("carrera", "Carrera", 215),
+            ), altura=min(10, len(filas)))
+            marco.pack(fill="both", expand=True, pady=(0, 12))
+            llenar(vista, ((f["id_materia"], (f["nombre_asignatura"], f["codigo_materia"],
+                                             f["numero_semestre"], f["nombre_carrera"])) for f in filas))
+        else:
+            alcance = "" if contexto.usuario.administrador else " en tu carrera"
+            ttk.Label(cuerpo, text=f"Este docente aún no tiene materias habilitadas{alcance}.").pack(pady=(0, 12))
+        ttk.Button(cuerpo, text="Cerrar", command=ventana.destroy).pack(side="right")
 
     def habilitar(pk, cargar):
         if not pk:
@@ -114,7 +111,7 @@ def vista_docentes(padre, contexto, ajustes=None):
             informar_error(padre, error)
             return
         if not oferta:
-            informar_error(padre, "Vincula primero el docente a una carrera.")
+            informar_error(padre, "No hay materias disponibles para habilitar. Revisa el pénsum de la carrera.")
             return
         ventana, cuerpo = dialogo(padre, "Habilitación por materia")
 
@@ -169,9 +166,9 @@ def vista_docentes(padre, contexto, ajustes=None):
             carreras.update(opciones(carrera, disponibles.items(), preferida))
             carrera.configure(state="readonly" if carreras else "disabled")
             if numero is None:
-                estado.config(text="Selecciona el semestre para ver las carreras del docente.")
+                estado.config(text="Selecciona el semestre para ver las carreras disponibles.")
             elif not carreras:
-                estado.config(text="El docente no tiene carreras vinculadas con ese semestre.")
+                estado.config(text="No hay materias registradas para ese semestre.")
             cargar_materias()
 
         def guardar(habilitar_materia):
@@ -188,11 +185,12 @@ def vista_docentes(padre, contexto, ajustes=None):
 
         agregar = ttk.Button(cuerpo, text="Habilitar", style="Primary.TButton", command=lambda: guardar(True))
         agregar.pack(side="left")
-        quitar = ttk.Button(cuerpo, text="Quitar habilitación", command=lambda: guardar(False))
+        quitar = ttk.Button(cuerpo, text="Quitar habilitación", style="Danger.TButton", command=lambda: guardar(False))
         quitar.pack(side="left", padx=8)
         semestre.bind("<<ComboboxSelected>>", cargar_carreras)
         carrera.bind("<<ComboboxSelected>>", cargar_materias)
         selector.bind("<<ComboboxSelected>>", actualizar_botones)
         cargar_carreras()
 
+    acciones = (("Habilitar materia", habilitar), ("Materias habilitadas", ver_habilitadas))
     vista_catalogo(padre, contexto, catalogo, acciones, ajustes=ajustes)

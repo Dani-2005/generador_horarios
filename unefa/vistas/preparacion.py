@@ -2,6 +2,7 @@ from tkinter import messagebox, ttk
 from mysql.connector import Error
 
 from unefa.conexion import consultar
+from unefa.distribucion import es_defensa
 from unefa.vistas.interfaz import avisar_seleccion, informar_error, llenar, tabla, titulo
 from unefa.datos_prueba import PERIODO
 from unefa.vistas.secciones import asignaciones
@@ -11,29 +12,32 @@ def revisar(contexto):
     return consultar(
         """WITH candidatos AS (
               SELECT dm.id_materia, d.id_docente, d.requiere_planta_baja, COUNT(dd.id_bloque) AS bloques,
-                     LEAST(t.horas_maximas,COALESCE(cp.horas_lectivas,t.horas_maximas)) AS carga
-              FROM docentes d JOIN docentes_carreras dc USING (id_docente)
+                     LEAST(t.horas_maximas,COALESCE(cp.horas_lectivas,IF(t.nombre='Tiempo variable',0,t.horas_maximas))) AS carga
+              FROM docentes d
               JOIN docentes_materias dm USING (id_docente) JOIN tipos_dedicacion t USING (id_dedicacion)
               JOIN estatus_docentes ed USING (id_estatus_docente)
               LEFT JOIN carga_lectiva_periodo cp ON cp.id_docente=d.id_docente AND cp.id_periodo=%s
               LEFT JOIN disponibilidad_docentes dd ON dd.id_docente=d.id_docente AND dd.id_periodo=%s
                                                   AND dd.esta_disponible=1
-              WHERE dc.id_carrera=%s AND ed.estatus='Activo' AND d.aprobado_desarrollo_docente=1
-              GROUP BY dm.id_materia,d.id_docente,d.requiere_planta_baja,t.horas_maximas,cp.horas_lectivas
+              JOIN materias mat ON mat.id_materia=dm.id_materia
+              JOIN semestres sem ON sem.id_semestre=mat.id_semestre
+              WHERE sem.id_carrera=%s AND ed.estatus='Activo' AND d.aprobado_desarrollo_docente=1
+              GROUP BY dm.id_materia,d.id_docente,d.requiere_planta_baja,t.nombre,t.horas_maximas,cp.horas_lectivas
            )
            SELECT n.numero_semestre,s.id_seccion,s.codigo_grupo,m.nombre_asignatura,
                   m.horas_semanales,m.horas_laboratorio,ms.id_ms,ms.id_aula_obligatoria,
                   a.planta AS planta_fija,a.tipo_espacio AS tipo_fijo,ea.estatus AS estatus_fijo,
+                  COUNT(*) OVER (PARTITION BY m.id_materia) AS secciones,
+                  (SELECT SUM(a.carga) FROM candidatos a WHERE a.id_materia=m.id_materia) AS carga_total,
                   (SELECT COUNT(*) FROM candidatos a WHERE a.id_materia=m.id_materia) AS habilitados,
                   (SELECT MIN(a.requiere_planta_baja) FROM candidatos a
                    WHERE a.id_materia=m.id_materia AND a.bloques>0 AND a.carga>0) AS requiere_baja,
-                  (SELECT IF(cm.id_ms IS NULL,MAX(LEAST(a.bloques,a.carga)),SUM(LEAST(a.bloques,a.carga)))
+                  (SELECT MAX(LEAST(a.bloques,a.carga))
                    FROM candidatos a WHERE a.id_materia=m.id_materia) >= m.horas_semanales AS disponibles
            FROM secciones s JOIN semestres n USING (id_semestre)
            JOIN estatus_secciones e USING (id_estatus_seccion)
            LEFT JOIN materias m USING (id_semestre)
            LEFT JOIN materia_seccion ms ON ms.id_seccion=s.id_seccion AND ms.id_materia=m.id_materia
-           LEFT JOIN docencia_compartida cm ON cm.id_ms=ms.id_ms
            LEFT JOIN espacios a ON a.id_espacio=ms.id_aula_obligatoria
            LEFT JOIN estatus_espacios ea ON ea.id_estatus_espacio=a.id_estatus_espacio
            WHERE n.id_carrera=%s AND s.id_periodo=%s AND e.estatus='Activo'
@@ -65,6 +69,13 @@ def diagnostico(contexto):
             estado, destino = "Revisar salón obligatorio", "Asignación de materias"
         elif not f["habilitados"]:
             estado, destino = "Habilitar un docente", "Docentes"
+        elif f.get("carga_total") is not None and f["carga_total"] < f["horas_semanales"]:
+            estado, destino = "Revisar horas semanales", "Carga académica"
+        elif (f.get("carga_total") is not None and not es_defensa(f)
+              and f["carga_total"] < f["horas_semanales"] * f["secciones"]):
+            necesarias = f["horas_semanales"] * f["secciones"]
+            estado = f"Carga insuficiente entre secciones ({f['carga_total']} de {necesarias} h)"
+            destino = "Docentes"
         elif not f["disponibles"]:
             estado, destino = "Revisar disponibilidad y carga", "Disponibilidad"
         elif f.get("requiere_baja") and not espacios["planta_baja"]:

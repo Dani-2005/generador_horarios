@@ -58,7 +58,7 @@ def bloques(contexto, fecha, version=None, cursor=None, externas=False):
             WHERE v.estado='Aprobada' AND v.id_periodo=%s AND v.fecha_efectiva<=%s
               AND (v.fecha_fin IS NULL OR v.fecha_fin>=%s)
         ), efectivas AS (
-            SELECT c.id_celda,c.id_horario_maestro,h.id_carrera,c.id_seccion,c.id_materia,
+            SELECT c.id_celda,c.id_horario_maestro,h.id_carrera,c.id_seccion,c.id_materia,c.terreno,
                    IF(v.id_celda IS NULL,c.id_docente,v.id_docente) AS id_docente,
                    COALESCE(v.id_dia,c.id_dia) AS id_dia,COALESCE(v.id_bloque,c.id_bloque) AS id_bloque,
                    COALESCE(v.id_espacio,c.id_espacio) AS id_espacio,v.id_variacion
@@ -70,7 +70,9 @@ def bloques(contexto, fecha, version=None, cursor=None, externas=False):
                m.nombre_asignatura,m.horas_semanales,m.horas_laboratorio,
                COALESCE(d.cedula,'') AS cedula,IF(c.id_docente IS NULL,'Pendiente de docente',
                CONCAT_WS(' ',d.primer_nombre,d.primer_apellido)) AS docente,
-               e.codigo_aula,e.nombre_ubicacion,e.planta,e.tipo_espacio,ds.nombre_dia,
+               IF(c.terreno,'Patio',e.codigo_aula) AS codigo_aula,
+               IF(c.terreno,'Patio',e.nombre_ubicacion) AS nombre_ubicacion,
+               e.planta,COALESCE(e.tipo_espacio,'') AS tipo_espacio,ds.nombre_dia,
                b.hora_inicio,b.hora_fin,ms.id_aula_obligatoria
         FROM efectivas c
         LEFT JOIN bloques_solo_siceu solo ON solo.id_celda=c.id_celda
@@ -78,7 +80,7 @@ def bloques(contexto, fecha, version=None, cursor=None, externas=False):
         JOIN materias m ON m.id_materia=c.id_materia
         LEFT JOIN materia_seccion ms ON ms.id_materia=c.id_materia AND ms.id_seccion=c.id_seccion
         LEFT JOIN docentes d ON d.id_docente=c.id_docente
-        JOIN espacios e ON e.id_espacio=c.id_espacio JOIN dias_semana ds ON ds.id_dia=c.id_dia
+        LEFT JOIN espacios e ON e.id_espacio=c.id_espacio JOIN dias_semana ds ON ds.id_dia=c.id_dia
         JOIN bloques_horas b ON b.id_bloque=c.id_bloque
         ORDER BY ds.id_dia,b.hora_inicio,sc.codigo_grupo""",
         (contexto.periodo, fecha, fecha, contexto.periodo, *args))
@@ -90,18 +92,24 @@ def externos(contexto, cursor=None):
     inicio, fin = limites(contexto, cursor)
     reservas = {}
     maxima = Counter()
+    comunes = None
     for fecha in cortes(contexto, inicio, fin, cursor):
         tramo = bloques(contexto, fecha, cursor=cursor, externas=True)
-        maxima |= Counter(f["id_docente"] for f in tramo if f["id_docente"] is not None)
+        maxima |= carga_externa(tramo)
+        terreno = {(f["id_docente"], f["id_dia"], f["id_bloque"]) for f in tramo if f.get("terreno")}
+        comunes = terreno if comunes is None else comunes & terreno
         for f in tramo:
             reservas[f["id_celda"], f["id_docente"], f["id_espacio"], f["id_dia"], f["id_bloque"]] = f
     for f in reservas.values():
         f["carga_externa"] = maxima[f["id_docente"]]
+        f["terreno_fijo"] = (f["id_docente"], f["id_dia"], f["id_bloque"]) in comunes
     return list(reservas.values())
 
 
 def carga_externa(ocupadas):
-    carga = Counter(f["id_docente"] for f in ocupadas if f["id_docente"] is not None)
+    carga = Counter(f["id_docente"] for f in ocupadas if f["id_docente"] is not None and not f.get("terreno"))
+    carga.update(d for d, _, _ in {(f["id_docente"], f["id_dia"], f["id_bloque"])
+                                  for f in ocupadas if f.get("terreno") and f["id_docente"] is not None})
     for f in ocupadas:
         if "carga_externa" in f and f["id_docente"] is not None:
             carga[f["id_docente"]] = f["carga_externa"]

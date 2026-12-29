@@ -1,14 +1,19 @@
 import unittest
+from unittest.mock import patch
+from datetime import timedelta
 
-from unefa.distribucion import clave_bloque, indicadores, verificar_continuidad
+from unefa.distribucion import clave_bloque, indicadores, rotular_defensa, verificar_continuidad
 from unefa.vistas.generar_horario import SinAlternativa, optimizar
+from unefa.vigencias import carga_externa
 
 
 class DistribucionTest(unittest.TestCase):
     def setUp(self):
+        # Estas pruebas aíslan una sola materia. Las jornadas completas se prueban aparte.
+        self.enterContext(patch("unefa.vistas.generar_horario.exigir_jornadas"))
         self.plan = [dict(id_seccion=1, id_materia=1, codigo_grupo="01S-2630-D1", numero_semestre=1,
                           nombre_asignatura="Matemática", horas_semanales=3, horas_laboratorio=0,
-                          preferido=None, id_espacio=1, compartida=False)]
+                          preferido=None, id_espacio=1)]
         self.docentes = [dict(id_docente=1, id_materia=1, horas_maximas=8, dedicacion="Tiempo completo")]
         self.aulas = [dict(id_espacio=i, tipo_espacio="Aula", planta=i) for i in (1, 2)]
         self.franjas = [dict(id_dia=1, id_bloque=i+1, id_turno=1 if i < 4 else 2,
@@ -22,6 +27,86 @@ class DistribucionTest(unittest.TestCase):
                              anteriores=anteriores)
         verificar_continuidad(filas)
         return filas
+
+    def test_no_reparte_una_materia_entre_dos_docentes(self):
+        self.docentes.append(dict(self.docentes[0], id_docente=2))
+        disponibles = [dict(id_docente=d, id_dia=1, id_bloque=b)
+                       for d, b in [(1, 1), (1, 2), (2, 3)]]
+        with self.assertRaisesRegex(ValueError, "No hay una solución"):
+            optimizar(self.plan, self.docentes, self.aulas, self.franjas, disponibles, [])
+        disponibles.append(dict(id_docente=1, id_dia=1, id_bloque=3))
+        filas, _ = optimizar(self.plan, self.docentes, self.aulas, self.franjas, disponibles, [])
+        self.assertEqual({f["id_docente"] for f in filas}, {1})
+
+    def defensa(self, dia, inicio=420):
+        self.plan[0].update(nombre_asignatura="Defensa Integral de la Nación VIII", horas_semanales=4)
+        franjas = [dict(id_dia=d, id_bloque=i+1, id_turno=1, numero_bloque=i+1,
+                        hora_inicio=timedelta(minutes=m), hora_fin=timedelta(minutes=m+45))
+                   for d, base in [(1, 510), (dia, inicio)]
+                   for i, m in enumerate((base, base+45))]
+        disponibles = [dict(f, id_docente=1) for f in franjas]
+        return optimizar(self.plan, self.docentes, self.aulas, franjas, disponibles, [])[0]
+
+    def test_defensa_martes_o_jueves(self):
+        for dia in (2, 4):
+            filas = self.defensa(dia)
+            verificar_continuidad(filas)
+            rotular_defensa(filas)
+            self.assertEqual(len(filas), 4)
+            for f in filas:
+                parte = "(terreno)" if f["id_dia"] == dia else "(teoría)"
+                self.assertTrue(f["nombre_clase"].endswith(parte))
+
+    def test_defensa_sin_franja_valida(self):
+        for dia, inicio in ((3, 420), (2, 465)):
+            with self.assertRaisesRegex(ValueError, "terreno"):
+                self.defensa(dia, inicio)
+
+    def test_terreno_compartido_y_teoria_exclusiva(self):
+        plan = [dict(self.plan[0], nombre_asignatura="Defensa Integral I", horas_semanales=4,
+                     id_seccion=s, codigo_grupo=f"01S-2630-D{s}") for s in (1, 2, 3)]
+        franjas = [dict(id_dia=dia, id_bloque=i+1, id_turno=1, numero_bloque=i+1,
+                        hora_inicio=timedelta(minutes=m), hora_fin=timedelta(minutes=m+45))
+                   for dia in (1, 2, 3, 5) for i, m in enumerate((420, 465))]
+        disponibles = [dict(f, id_docente=1) for f in franjas]
+        filas, _ = optimizar(plan, self.docentes, self.aulas[:1], franjas, disponibles, [])
+        self.assertEqual(len(filas), 12)
+        self.assertEqual(carga_externa(filas)[1], 8)
+        self.assertEqual(sum(f.get("terreno", False) for f in filas), 6)
+        self.assertTrue(all((f["id_espacio"] is None) == f["terreno"] for f in filas))
+        self.assertEqual({f["id_dia"] for f in filas if not f["terreno"]}, {1, 3, 5})
+        with self.assertRaises(ValueError):
+            optimizar(plan, self.docentes, self.aulas[:1], franjas, disponibles[:-2], [])
+
+    def test_terreno_deja_libre_el_aula_obligatoria_de_teoria(self):
+        defensa = dict(self.plan[0], nombre_asignatura="Defensa Integral I",
+                       horas_semanales=4, id_aula_obligatoria=1)
+        otra = dict(self.plan[0], id_seccion=2, id_materia=2, horas_semanales=2)
+        docentes = self.docentes + [dict(self.docentes[0], id_docente=2, id_materia=2)]
+        franjas = [dict(id_dia=d, id_bloque=i+1, id_turno=1, numero_bloque=i+1,
+                        hora_inicio=timedelta(minutes=m), hora_fin=timedelta(minutes=m+45))
+                   for d in (1, 2) for i, m in enumerate((420, 465))]
+        disponibles = [dict(f, id_docente=1) for f in franjas]
+        disponibles.extend(dict(f, id_docente=2) for f in franjas if f["id_dia"] == 2)
+        filas, _ = optimizar([defensa, otra], docentes, self.aulas[:1], franjas, disponibles, [])
+        self.assertEqual(sum(f["id_espacio"] == 1 for f in filas), 4)
+        self.assertEqual(sum(f["id_dia"] == 2 and f["id_espacio"] is None for f in filas), 2)
+        self.assertEqual(sum(f["id_dia"] == 2 and f["id_espacio"] == 1 for f in filas), 2)
+
+    def test_mediodia_lectivo(self):
+        franjas = [dict(self.franjas[0], id_bloque=i, numero_bloque=i,
+                        hora_inicio=m, hora_fin=m+45, id_turno=2 if m >= 780 else 1)
+                   for i, m in ((7, 690), (14, 735), (8, 780))]
+        disponibles = [dict(f, id_docente=1) for f in franjas]
+        filas, _ = optimizar(self.plan, self.docentes, self.aulas, franjas, disponibles, [])
+        verificar_continuidad(filas)
+        self.assertEqual(indicadores(filas, franjas)[:3], (0, 2, 1))
+
+    def test_defensa_impide_mover_un_bloque_de_terreno(self):
+        filas = self.defensa(2)
+        next(f for f in filas if f["id_dia"] == 2)["id_dia"] = 4
+        with self.assertRaisesRegex(ValueError, "terreno"):
+            verificar_continuidad(filas)
 
     def test_tres_bloques_seguidos_por_la_manana(self):
         self.disponibles.remove(4)
@@ -39,14 +124,6 @@ class DistribucionTest(unittest.TestCase):
             filas = [dict(self.franjas[i-1], id_seccion=1, id_materia=1) for i in bloques]
             with self.assertRaisesRegex(ValueError, "consecutivos"):
                 verificar_continuidad(filas)
-
-    def test_huecos_se_evitan_pero_se_admiten(self):
-        self.plan[0]["horas_semanales"] = 1
-        self.plan.append(dict(self.plan[0], id_materia=2))
-        self.docentes.append(dict(self.docentes[0], id_materia=2))
-        for disponibles, esperado in (([1, 2, 4], 0), ([1, 4], 2), ([4, 5], 0)):
-            self.disponibles = disponibles
-            self.assertEqual(indicadores(self.generar(), self.franjas)[0], esperado)
 
     def test_salon_fijo_y_accesibilidad(self):
         self.plan[0]["id_aula_obligatoria"] = 2

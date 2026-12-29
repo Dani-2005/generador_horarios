@@ -160,8 +160,100 @@ def animar_entrada(widget, distancia=12):
     avanzar()
 
 
+def animar_desplegables(root):
+    """Comparte la transición de los desplegables nativos de esta ventana."""
+    tkcall = root.tk.call
+    pendientes = {}
+    posiciones = {}
+    cerrando = set()
+    nativo = "::ttk::combobox::UnpostOriginal"
+
+    def detener(lista):
+        tarea = pendientes.pop(lista, None)
+        if tarea is not None:
+            root.after_cancel(tarea)
+
+    def limpiar(evento):
+        lista = str(evento.widget)
+        detener(lista)
+        posiciones.pop(lista, None)
+        en_cierre = lista in cerrando
+        cerrando.discard(lista)
+        if evento.type != tk.EventType.Destroy and tkcall("winfo", "exists", lista):
+            if en_cierre:
+                tkcall("wm", "attributes", lista, "-disabled", False)
+            tkcall("wm", "attributes", lista, "-alpha", 1.0)
+
+    def animar(lista, cierre=False):
+        detener(lista)
+        x, y, recorrido = posiciones[lista]
+        origen = float(tkcall("wm", "attributes", lista, "-alpha")) if cierre else 0.15
+        inicio = monotonic()
+
+        def avanzar():
+            pendientes.pop(lista, None)
+            if lista not in posiciones or not tkcall("winfo", "ismapped", lista):
+                return
+            t = min(1.0, (monotonic() - inicio) / (0.16 if cierre else 0.18))
+            if cierre and t >= 1:
+                tkcall(nativo, tkcall("winfo", "parent", lista))
+                return
+            opacidad = origen * (1 - t*t*(3 - 2*t)) if cierre else 1 - (1 - origen) * (1 - t)**2
+            progreso = min(1.0, max(0.0, (1 - opacidad) / 0.85))
+            desplazamiento = round(recorrido * progreso**1.5)
+            tkcall("wm", "attributes", lista, "-alpha", opacidad)
+            tkcall("wm", "geometry", lista, f"+{x}+{y + desplazamiento}")
+            if t < 1:
+                pendientes[lista] = root.after(15, avanzar)
+
+        avanzar()
+
+    def abrir(evento):
+        if not root.ajustes_interfaz.get("animaciones", True):
+            return
+        # El popup lo crea Tcl internamente y no tiene un widget Python propio.
+        lista = str(evento.widget)
+        combo = tkcall("winfo", "parent", lista)
+        x = tkcall("winfo", "rootx", lista)
+        y = tkcall("winfo", "rooty", lista)
+        arriba = y < tkcall("winfo", "rooty", combo)
+        posiciones[lista] = x, y, round(root.winfo_fpixels("6p")) * (1 if arriba else -1)
+        animar(lista)
+
+    def cerrar(combo):
+        lista = combo + ".popdown"
+        if lista in cerrando:
+            return
+        if (lista not in posiciones or not root.ajustes_interfaz.get("animaciones", True)
+                or float(tkcall("wm", "attributes", lista, "-alpha")) <= 0.16):
+            return tkcall(nativo, combo)
+        cerrando.add(lista)
+        # Devuelve el foco y el control del ratón antes del último fotograma.
+        tkcall("::ttk::combobox::UnmapPopdown", lista)
+        if lista in cerrando:
+            tkcall("wm", "attributes", lista, "-disabled", True)
+            animar(lista, cierre=True)
+
+    def antes_de_abrir(*_):
+        for lista in tuple(cerrando):
+            tkcall(nativo, tkcall("winfo", "parent", lista))
+
+    root.bind_class("ComboboxPopdown", "<Map>", abrir, add="+")
+    root.bind_class("ComboboxPopdown", "<Unmap>", limpiar, add="+")
+    root.bind_class("ComboboxPopdown", "<Destroy>", limpiar, add="+")
+    # Unmap llega después de ocultar la lista. En Windows, aplaza solo el
+    # retiro de la ventana y conserva los manejadores de selección de ttk.
+    if tkcall("tk", "windowingsystem") == "win32":
+        tkcall("rename", "::ttk::combobox::Unpost", nativo)
+        tkcall("interp", "alias", "", "::ttk::combobox::Unpost", "", root.register(cerrar))
+        tkcall("trace", "add", "execution", "::ttk::combobox::Post", "enter", root.register(antes_de_abrir))
+
+
 def configurar_tema(root):
     root.configure(bg=FONDO)
+    if not hasattr(root, "ajustes_interfaz"):
+        root.ajustes_interfaz = {}
+        animar_desplegables(root)
     if not hasattr(root, "escudo_ventana"):
         root.escudo_ventana = escudo(root, (30, 30))
         root.iconphoto(True, root.escudo_ventana)
@@ -175,16 +267,8 @@ def configurar_tema(root):
     estilo.configure("Muted.TLabel", foreground=SECUNDARIO)
     estilo.configure("Title.TLabel", font=(FUENTE, 24, "bold"))
     estilo.configure("CardTitle.TLabel", background=BLANCO, font=(FUENTE, 16, "bold"))
-    estilo.configure("TButton", padding=(14, 8), background=BLANCO, bordercolor=BORDE,
-                     lightcolor=BLANCO, darkcolor=BLANCO, relief="flat")
-    estilo.map("TButton", background=[("active", AZUL_CLARO)], bordercolor=[("focus", AZUL_REY)])
-    estilo.configure("Primary.TButton", padding=(16, 9), background=AZUL_REY, foreground=BLANCO,
-                     bordercolor=AZUL_REY, lightcolor=AZUL_REY, darkcolor=AZUL_REY,
-                     font=(FUENTE, 10, "bold"))
-    estilo.map("Primary.TButton", background=[("disabled", "#E5EAF5"), ("active", "#193AA6")],
-               foreground=[("disabled", SECUNDARIO), ("!disabled", BLANCO)])
-    estilo.configure("Link.TButton", background=BLANCO, foreground=AZUL_REY, borderwidth=0,
-                     bordercolor=BLANCO, padding=(0, 5), anchor="w")
+    from unefa.vistas.botones import configurar_botones
+    configurar_botones(root)
     estilo.configure("Login.TCheckbutton", background=BLANCO, foreground=SECUNDARIO, padding=(0, 4))
     estilo.map("Login.TCheckbutton", background=[("active", BLANCO)])
     estilo.configure("TEntry", padding=(10, 8), fieldbackground=BLANCO, bordercolor=BORDE,

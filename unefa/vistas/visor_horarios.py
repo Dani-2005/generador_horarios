@@ -1,21 +1,16 @@
-from collections import defaultdict
 from tkinter import messagebox, ttk
 
 from mysql.connector import Error
 
 from unefa.horarios import avanzar_estado, celdas, guardar_presencialidad, mover_bloque, versiones
 from unefa.vistas.vigencia import SelectorFecha
+from unefa.vistas.semana import HorarioSemanal, hora
 from unefa.vistas.catalogos import pares
 from unefa.vistas.interfaz import avisar_seleccion, dialogo, informar_error, llenar, opciones, tabla, titulo
 from unefa.vistas.planificacion import verificar_migracion
 
 
 VISTAS = ("SICEU · Completo", "Presencial · Para entregar")
-
-
-def hora(valor):
-    segundos = int(valor.total_seconds())
-    return f"{segundos // 3600:02d}:{segundos // 60 % 60:02d}"
 
 
 def decidir_presenciales(padre, contexto, version, filas, recargar, grupo=None):
@@ -118,18 +113,20 @@ def vista_visor_horarios(padre, contexto):
     modalidad = ttk.Combobox(filtro_frame, state="readonly", values=VISTAS, width=26)
     modalidad.current(0)
     modalidad.pack(side="left", padx=8)
-    columnas = [("hora", "Bloque", 104)]
-    columnas.extend((str(i), nombre, 100) for i, nombre in enumerate(
-        ("Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado"), start=1,
-    ))
-    marco, vista = tabla(padre, columnas)
-    marco.pack(fill="both", expand=True)
+
+    def ver_celda(filas):
+        detalle.config(text="\n".join(
+            f"{f['codigo_grupo']} · {f.get('nombre_clase', f['nombre_asignatura'])} · {f['docente']} · "
+            f"{f['nombre_ubicacion']} ({f['codigo_aula']})" for f in filas
+        ))
+
+    vista = HorarioSemanal(padre, ver_celda)
+    vista.pack(fill="both", expand=True)
     detalle = ttk.Label(padre, text="", justify="left", wraplength=850)
     detalle.pack(anchor="w", pady=(8, 0))
     almacen = []
     versiones_por_etiqueta = {}
     grupos = {}
-    detalle_bloques = {}
 
     def seleccionadas():
         pk = grupos.get(elemento.get())
@@ -138,29 +135,8 @@ def vista_visor_horarios(padre, contexto):
                 and (tipo.get() != "Laboratorio" or "laboratorio" in f["tipo_espacio"].casefold())]
 
     def render(*_):
-        por_bloque = defaultdict(lambda: defaultdict(list))
-        detalle_bloques.clear()
         clases = seleccionadas()
-        for f in clases:
-            if modalidad.current() == 1 and not f["presencial"]:
-                continue
-            franja = (f["hora_inicio"], f["hora_fin"])
-            por_bloque[franja][f["id_dia"]].append(f)
-        filas = []
-        for i, (franja, dias) in enumerate(sorted(por_bloque.items())):
-            valores = [f"{hora(franja[0])}–{hora(franja[1])}"]
-            for dia in range(1, 7):
-                celdas_dia = dias.get(dia, ())
-                valores.append(" / ".join(("Vacante · " if f["id_docente"] is None else "") +
-                                         ("Solo SICEU · " if not f["presencial"] else "") +
-                                         f"{f['nombre_asignatura']} · {f['nombre_ubicacion']}" for f in celdas_dia))
-                detalle_bloques[str(i), dia] = "\n".join(
-                    f"{f['codigo_grupo']} · {f['nombre_asignatura']} · {f['docente']} · "
-                    f"{f['nombre_ubicacion']} ({f['codigo_aula']})"
-                    for f in celdas_dia
-                )
-            filas.append((i, valores))
-        llenar(vista, filas)
+        vista.mostrar([f for f in clases if modalidad.current() != 1 or f["presencial"]])
         detalle.config(text=f"{len(clases)} bloques oficiales  ·  {sum(f['presencial'] for f in clases)} presenciales"
                        if clases else "Sin bloques para la selección actual.")
 
@@ -179,7 +155,8 @@ def vista_visor_horarios(padre, contexto):
 
         items = {
             f[campo]: texto(f)
-            for f in almacen if tipo.get() != "Laboratorio" or "laboratorio" in f["tipo_espacio"].casefold()
+            for f in almacen if (tipo.get() != "Laboratorio" or "laboratorio" in f["tipo_espacio"].casefold())
+            and (campo != "id_espacio" or f[campo] is not None)
         }
         grupos.clear()
         grupos.update(opciones(elemento, sorted(items.items(), key=lambda item: item[1]), vacio="Todos"))
@@ -228,12 +205,6 @@ def vista_visor_horarios(padre, contexto):
         except (Error, ValueError) as error:
             informar_error(padre, error)
 
-    def ver_celda(evento):
-        fila = vista.identify_row(evento.y)
-        columna = vista.identify_column(evento.x)
-        if fila and columna:
-            detalle.config(text=detalle_bloques.get((fila, int(columna[1:]) - 1), ""))
-
     def editar_bloque():
         ventana, cuerpo = dialogo(padre, "Ajustar bloque del borrador")
         def selector_dato(nombre, valores):
@@ -241,8 +212,8 @@ def vista_visor_horarios(padre, contexto):
             combo = ttk.Combobox(cuerpo, state="readonly", width=70)
             combo.pack(fill="x", pady=(2, 8))
             return combo, opciones(combo,valores)
-        clases = [(f["id_celda"], f"{f['nombre_dia']} {hora(f['hora_inicio'])} · {f['codigo_grupo']} · {f['nombre_asignatura']}")
-                  for f in seleccionadas() if modalidad.current() == 0 or f["presencial"]]
+        clases = [(f["id_celda"], f"{f['nombre_dia']} {hora(f['hora_inicio'])} · {f['codigo_grupo']} · {f.get('nombre_clase', f['nombre_asignatura'])}")
+                  for f in seleccionadas() if not f.get("terreno") and (modalidad.current() == 0 or f["presencial"])]
         clase, clases = selector_dato("Clase que deseas mover", clases)
         dia, dias = selector_dato("Día de destino", pares("SELECT id_dia,nombre_dia FROM dias_semana ORDER BY id_dia"))
         bloque, bloques = selector_dato("Bloque de destino", pares("SELECT id_bloque,CONCAT(hora_inicio,' – ',hora_fin) FROM bloques_horas ORDER BY hora_inicio"))
@@ -281,5 +252,4 @@ def vista_visor_horarios(padre, contexto):
     tipo.bind("<<ComboboxSelected>>", cargar_filtro)
     elemento.bind("<<ComboboxSelected>>", render)
     modalidad.bind("<<ComboboxSelected>>", render)
-    vista.bind("<ButtonRelease-1>", ver_celda)
     cargar()

@@ -23,8 +23,8 @@ def cargar_prueba(contexto):
         raise ValueError("Selecciona Ingeniería de Sistemas para cargar el ejemplo.")
     with transaccion() as cursor:
         cursor.execute("""SELECT COUNT(*) AS total FROM information_schema.tables
-                          WHERE table_schema=DATABASE() AND table_name IN ('carga_lectiva_periodo','docencia_compartida')""")
-        if cursor.fetchone()["total"] != 2:
+                          WHERE table_schema=DATABASE() AND table_name = 'carga_lectiva_periodo'""")
+        if cursor.fetchone()["total"] != 1:
             raise ValueError("Actualiza la base con base_de_datos/sistema_horarios_unefa.sql para usar el ejemplo.")
         cursor.execute("SELECT id_carrera FROM carreras WHERE id_carrera=%s AND codigo_carrera='SIS' FOR UPDATE",
                        (contexto.carrera,))
@@ -90,8 +90,6 @@ def cargar_prueba(contexto):
                             dedicaciones[dedicacion], activo))
             docente = cursor.lastrowid
             materia = materias[codigo]["id_materia"]
-            cursor.execute("INSERT INTO docentes_carreras (id_docente,id_carrera) VALUES (%s,%s)",
-                           (docente, contexto.carrera))
             cursor.execute("INSERT INTO docentes_materias (id_docente,id_materia) VALUES (%s,%s)", (docente, materia))
             cursor.execute("INSERT INTO carga_lectiva_periodo VALUES (%s,%s,%s)", (periodo, docente, carga))
             cursor.executemany("""INSERT INTO disponibilidad_docentes (id_periodo,id_docente,id_dia,id_bloque,esta_disponible)

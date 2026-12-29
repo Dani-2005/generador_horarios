@@ -2,7 +2,7 @@
 
 from unefa.conexion import consultar, transaccion
 from unefa.vigencias import bloques, carga_externa, externos, fecha_inicial
-from unefa.distribucion import verificar_continuidad
+from unefa.distribucion import rotular_defensa, verificar_continuidad, verificar_jornadas
 from unefa.vistas.planificacion import seccion_del_periodo
 
 
@@ -19,7 +19,9 @@ def celdas(contexto, version, fecha=None, original=False):
     contexto.validar_planificacion()
     if version is None:
         return []
-    return bloques(contexto, None if original else fecha or fecha_inicial(contexto), version)
+    filas = bloques(contexto, None if original else fecha or fecha_inicial(contexto), version)
+    rotular_defensa(filas)
+    return filas
 
 
 def guardar_presencialidad(contexto, version, cambios):
@@ -67,13 +69,14 @@ def verificar_accesibilidad(cursor, filas):
     if restringidos:
         cursor.execute("SELECT id_espacio FROM espacios WHERE planta=1 FOR SHARE")
         planta_baja = {a["id_espacio"] for a in cursor.fetchall()}
-        if any(f["id_docente"] in restringidos and f["id_espacio"] not in planta_baja for f in filas):
+        if any(f["id_docente"] in restringidos and f["id_espacio"] not in planta_baja
+               for f in filas if not f.get("terreno")):
             raise ValueError("El docente requiere un espacio en planta baja. Selecciona un aula con ubicación 1-XX.")
 
 
 def _verificar_otros_horarios(cursor, contexto, filas):
-    from unefa.vistas.restricciones import reglas_modelo
     verificar_continuidad(filas)
+    verificar_jornadas(filas)
     cursor.execute(
         """SELECT ms.id_seccion, ms.id_materia, ms.id_aula_obligatoria
            FROM materia_seccion ms JOIN secciones s USING (id_seccion)
@@ -84,14 +87,20 @@ def _verificar_otros_horarios(cursor, contexto, filas):
     fijas = {(f["id_seccion"], f["id_materia"]): f["id_aula_obligatoria"] for f in cursor.fetchall()}
     for f in filas:
         fija = fijas.get((f["id_seccion"], f["id_materia"]))
-        if fija is not None and fija != f["id_espacio"]:
+        if fija is not None and not f.get("terreno") and fija != f["id_espacio"]:
             raise ValueError("El salón no coincide con el obligatorio. Revisa Asignación de materias.")
     ocupadas = externos(contexto, cursor)
     carga = carga_externa(ocupadas)
+    contados = {(f["id_docente"], f["id_dia"], f["id_bloque"]) for f in ocupadas if f.get("terreno_fijo")}
     for fila in filas:
-        carga[fila["id_docente"]] += 1
+        clave = fila["id_docente"], fila["id_dia"], fila["id_bloque"]
+        if clave not in contados:
+            carga[fila["id_docente"]] += 1
+            contados.add(clave)
         for otra in ocupadas:
             if fila["id_dia"] != otra["id_dia"]:
+                continue
+            if fila.get("terreno") and otra.get("terreno") and fila["id_bloque"] == otra["id_bloque"]:
                 continue
             comparten = (fila["id_docente"] == otra["id_docente"] or fila["id_espacio"] == otra["id_espacio"])
             if comparten and se_solapan(fila["hora_inicio"], fila["hora_fin"], otra["hora_inicio"], otra["hora_fin"]):
@@ -101,7 +110,7 @@ def _verificar_otros_horarios(cursor, contexto, filas):
     ids = sorted({fila["id_docente"] for fila in filas})
     marcas = ", ".join(["%s"] * len(ids))
     cursor.execute(
-        f"""SELECT d.id_docente, LEAST(t.horas_maximas,COALESCE(cp.horas_lectivas,t.horas_maximas)) AS horas_maximas
+        f"""SELECT d.id_docente, LEAST(t.horas_maximas,COALESCE(cp.horas_lectivas,IF(t.nombre='Tiempo variable',0,t.horas_maximas))) AS horas_maximas
             FROM docentes d JOIN tipos_dedicacion t USING (id_dedicacion)
             LEFT JOIN carga_lectiva_periodo cp ON cp.id_docente=d.id_docente AND cp.id_periodo=%s
             WHERE d.id_docente IN ({marcas})""", (contexto.periodo, *ids),
@@ -113,13 +122,6 @@ def _verificar_otros_horarios(cursor, contexto, filas):
     disponibles = {(f["id_docente"],f["id_dia"],f["id_bloque"]) for f in cursor.fetchall()}
     if any((f["id_docente"],f["id_dia"],f["id_bloque"]) not in disponibles for f in filas):
         raise ValueError("Hay bloques sin disponibilidad docente confirmada para este período.")
-    for regla in reglas_modelo(contexto):
-        if regla["tipo_restriccion"] == "Dura" and any(
-            regla["dia"] in (None, f["id_dia"]) and regla["bloque"] in (None, f["id_bloque"])
-            and (regla["id_docente"] == f["id_docente"] or regla["id_espacio"] == f["id_espacio"])
-            for f in filas
-        ):
-            raise ValueError("Un bloque del horario coincide con una restricción del período.")
 
 
 def guardar_version(contexto, nombre, filas, metricas):
@@ -137,10 +139,10 @@ def guardar_version(contexto, nombre, filas, metricas):
         version = cursor.lastrowid
         cursor.executemany(
             """INSERT INTO celdas_horario
-               (id_horario_maestro, id_dia, id_bloque, id_seccion, id_materia, id_docente, id_espacio)
-               VALUES (%s, %s, %s, %s, %s, %s, %s)""", [
+               (id_horario_maestro, id_dia, id_bloque, id_seccion, id_materia, id_docente, id_espacio, terreno)
+               VALUES (%s, %s, %s, %s, %s, %s, %s, %s)""", [
                 (version, f["id_dia"], f["id_bloque"], f["id_seccion"], f["id_materia"],
-                 f["id_docente"], f["id_espacio"]) for f in filas
+                 f["id_docente"], f["id_espacio"], bool(f.get("terreno"))) for f in filas
             ],
         )
         cursor.execute(
@@ -172,18 +174,16 @@ def avanzar_estado(contexto, version):
                 """WITH programado AS (
                        SELECT c.id_seccion,c.id_materia,COUNT(*) AS horas,COUNT(DISTINCT c.id_docente) AS docentes,
                               SUM(LOWER(e.tipo_espacio) LIKE '%laboratorio%') AS laboratorio
-                       FROM celdas_horario c JOIN espacios e USING(id_espacio)
+                       FROM celdas_horario c LEFT JOIN espacios e USING(id_espacio)
                        WHERE c.id_horario_maestro=%s GROUP BY c.id_seccion,c.id_materia
                    )
                    SELECT s.codigo_grupo,m.nombre_asignatura FROM secciones s JOIN semestres n USING(id_semestre)
                    JOIN estatus_secciones es USING(id_estatus_seccion)
                    JOIN materias m USING(id_semestre)
-                   LEFT JOIN materia_seccion ms ON ms.id_materia=m.id_materia AND ms.id_seccion=s.id_seccion
-                   LEFT JOIN docencia_compartida dc ON dc.id_ms=ms.id_ms
                    LEFT JOIN programado p ON p.id_materia=m.id_materia AND p.id_seccion=s.id_seccion
                    WHERE n.id_carrera=%s AND s.id_periodo=%s AND es.estatus='Activo'
                      AND (COALESCE(p.horas,0)<>m.horas_semanales OR p.laboratorio<m.horas_laboratorio
-                          OR (p.docentes>1 AND dc.id_ms IS NULL))
+                          OR p.docentes<>1)
                    UNION ALL
                    SELECT s.codigo_grupo,m.nombre_asignatura FROM programado p JOIN secciones s USING(id_seccion)
                    JOIN estatus_secciones es USING(id_estatus_seccion) JOIN materias m USING(id_materia)
@@ -196,17 +196,18 @@ def avanzar_estado(contexto, version):
                                  "La versión ya no coincide con la planificación actual.")
             cursor.execute(
                 """SELECT c.id_celda, c.id_docente, c.id_espacio, c.id_dia, c.id_bloque,
-                          c.id_seccion, c.id_materia, b.hora_inicio, b.hora_fin
+                          c.id_seccion, c.id_materia, b.hora_inicio, b.hora_fin, m.nombre_asignatura, c.terreno
                    FROM celdas_horario c JOIN bloques_horas b USING (id_bloque)
+                   JOIN materias m USING (id_materia)
                    WHERE c.id_horario_maestro = %s""", (version,),
             )
             filas = cursor.fetchall()
             verificar_accesibilidad(cursor, filas)
             _verificar_otros_horarios(cursor, contexto, filas)
             for f in filas:
-                cursor.execute("CALL sp_validar_celda(%s, %s, %s, %s, %s, %s, %s, %s)",
+                cursor.execute("CALL sp_validar_bloque_semanal(%s, %s, %s, %s, %s, %s, %s, %s, %s)",
                                (version, f["id_dia"], f["id_bloque"], f["id_seccion"],
-                                f["id_materia"], f["id_docente"], f["id_espacio"], f["id_celda"]))
+                                f["id_materia"], f["id_docente"], f["id_espacio"], f["id_celda"], f["terreno"]))
                 while cursor.nextset():
                     if cursor.with_rows:
                         cursor.fetchall()
@@ -229,13 +230,15 @@ def mover_bloque(contexto, version, celda, dia, bloque, espacio):
         _bloquear_periodo(cursor, contexto)
         cursor.execute("""SELECT c.*, e.tipo_espacio FROM celdas_horario c
                           JOIN horarios_maestros h USING (id_horario_maestro)
-                          JOIN espacios e USING (id_espacio)
+                          LEFT JOIN espacios e USING (id_espacio)
                           WHERE c.id_celda=%s AND h.id_horario_maestro=%s AND h.id_carrera=%s
                           AND h.id_periodo=%s AND h.estado='Borrador' FOR UPDATE""",
                        (celda,version,contexto.carrera,contexto.periodo))
         actual = cursor.fetchone()
         if not actual:
             raise ValueError("Solo puedes ajustar bloques de un borrador de tu carrera y período.")
+        if actual["terreno"]:
+            raise ValueError("Terreno se realiza en el patio y no requiere ajuste de salón.")
         verificar_accesibilidad(cursor, [{"id_docente": actual["id_docente"], "id_espacio": espacio}])
         cursor.execute("""SELECT b.hora_inicio,b.hora_fin,e.tipo_espacio FROM bloques_horas b
                           JOIN turnos_academicos t USING (id_turno)
@@ -249,14 +252,16 @@ def mover_bloque(contexto, version, celda, dia, bloque, espacio):
             raise ValueError("Selecciona un bloque de mañana o tarde y un espacio compatible con la clase.")
         cursor.execute("""SELECT 1 FROM celdas_horario c JOIN bloques_horas b USING (id_bloque)
                           WHERE id_horario_maestro=%s AND id_celda<>%s AND id_dia=%s
-                            AND (id_docente=%s OR id_seccion=%s OR id_espacio=%s)
+                            AND (id_seccion=%s OR ((id_docente=%s OR id_espacio=%s) AND NOT (c.terreno AND %s)))
                             AND b.hora_inicio<%s AND b.hora_fin>%s LIMIT 1""",
-                       (version,celda,dia,actual["id_docente"],actual["id_seccion"],espacio,
+                       (version,celda,dia,actual["id_seccion"],actual["id_docente"],espacio,actual["terreno"],
                         nuevo["hora_fin"],nuevo["hora_inicio"]))
         if cursor.fetchone():
             raise ValueError("Ese bloque ya está ocupado por la sección, el docente o el aula.")
         cursor.execute("""UPDATE celdas_horario SET id_dia=%s,id_bloque=%s,id_espacio=%s WHERE id_celda=%s""",
                        (dia,bloque,espacio,celda))
-        cursor.execute("""SELECT c.*,b.hora_inicio,b.hora_fin FROM celdas_horario c JOIN bloques_horas b USING(id_bloque)
+        cursor.execute("""SELECT c.*,b.hora_inicio,b.hora_fin,m.nombre_asignatura
+                          FROM celdas_horario c JOIN bloques_horas b USING(id_bloque)
+                          JOIN materias m USING(id_materia)
                           WHERE c.id_horario_maestro=%s""", (version,))
         _verificar_otros_horarios(cursor, contexto, cursor.fetchall())

@@ -23,14 +23,14 @@ class SeccionesTest(unittest.TestCase):
     def test_una_seccion_con_clases_de_manana_y_tarde(self):
         plan = [dict(id_seccion=1, id_materia=1, codigo_grupo="07S-2630-D1", numero_semestre=7,
                      nombre_asignatura="Prueba", horas_semanales=1, horas_laboratorio=0,
-                     preferido=None, id_espacio=None, compartida=False)]
+                     preferido=None, id_espacio=None)]
         plan.append(dict(plan[0], id_materia=2))
         docentes = [dict(id_docente=1, id_materia=1, horas_maximas=2, dedicacion="Tiempo completo")]
         docentes.append(dict(docentes[0], id_materia=2))
         aulas = [dict(id_espacio=1, tipo_espacio="Aula")]
         franjas = [dict(id_dia=1, id_bloque=pk, id_turno=turno, numero_bloque=1,
                         hora_inicio=hora, hora_fin=hora+45)
-                   for pk, turno, hora in [(1, 1, 420), (8, 2, 780)]]
+                   for pk, turno, hora in [(1, 1, 735), (8, 2, 780)]]
         disponibles = [dict(id_docente=1, id_dia=1, id_bloque=pk) for pk in (1, 8)]
         filas, _ = optimizar(plan, docentes, aulas, franjas, disponibles, [])
         self.assertEqual({(f["id_seccion"], f["id_bloque"]) for f in filas}, {(1, 1), (1, 8)})

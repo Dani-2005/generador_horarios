@@ -272,7 +272,8 @@ def elegir(ventana, cuerpo, anterior, ctx, escenario, origen, actualizar):
         def describir(destino):
             _, dia, bloque, aula = destino
             b = escenario.franjas[dia, bloque]
-            return f"{b['nombre_dia']} {hora(b['hora_inicio'])} · {escenario.aulas[aula]['nombre_ubicacion']}"
+            lugar = "Patio" if aula is None else escenario.aulas[aula]["nombre_ubicacion"]
+            return f"{b['nombre_dia']} {hora(b['hora_inicio'])} · {lugar}"
 
         filas = []
         for i, f in escenario.propios.items():

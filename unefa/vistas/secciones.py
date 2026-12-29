@@ -234,9 +234,6 @@ def asignaciones(padre, contexto, seccion, preferido=None, al_guardar=None):
            JOIN estatus_espacios USING(id_estatus_espacio) WHERE estatus='Activo'
            AND TRIM(tipo_espacio) NOT IN ('Ambiente','Referencia SICEU') ORDER BY nombre_ubicacion"""
     ), vacio="Automático (preferir el aula base)")
-    compartida = BooleanVar(value=False)
-    ttk.Checkbutton(cuerpo, text="Permitir que varios docentes compartan esta materia en esta sección",
-                    variable=compartida).pack(anchor="w", pady=5)
     docentes = {}
     materias = opciones(cb_materia, pares(
         """SELECT id_materia, CONCAT(codigo_materia, ' · ', nombre_asignatura)
@@ -246,12 +243,11 @@ def asignaciones(padre, contexto, seccion, preferido=None, al_guardar=None):
 
     def cargar():
         filas = consultar(
-            """SELECT ms.id_ms, ms.id_materia, ms.id_docente, cm.id_ms IS NOT NULL AS compartida, m.nombre_asignatura,
+            """SELECT ms.id_ms, ms.id_materia, ms.id_docente, m.nombre_asignatura,
                       CONCAT_WS(' ', d.primer_nombre, d.primer_apellido) AS docente,
                       ms.id_aula_obligatoria, a.nombre_ubicacion AS aula
                FROM materia_seccion ms JOIN materias m USING (id_materia)
                LEFT JOIN espacios a ON a.id_espacio=ms.id_aula_obligatoria
-               LEFT JOIN docencia_compartida cm USING (id_ms)
                LEFT JOIN docentes d USING (id_docente)
                WHERE ms.id_seccion = %s ORDER BY m.nombre_asignatura""", (seccion,),
         )
@@ -262,7 +258,6 @@ def asignaciones(padre, contexto, seccion, preferido=None, al_guardar=None):
 
     def cargar_docentes(valor=None):
         actual = next((f for f in seleccionadas.values() if f["id_materia"] == materias.get(cb_materia.get())), {})
-        compartida.set(bool(actual.get("compartida")))
         cb_aula.set(next((nombre for nombre, pk in aulas.items() if pk == actual.get("id_aula_obligatoria")),
                          "Aula inactiva · elige otra opción"))
         if valor is None:
@@ -271,9 +266,10 @@ def asignaciones(padre, contexto, seccion, preferido=None, al_guardar=None):
         docentes.update(opciones(cb_docente, pares(
             """SELECT d.id_docente, CONCAT_WS(' ', d.primer_nombre, d.primer_apellido, d.cedula)
                FROM docentes d JOIN docentes_materias dm USING (id_docente)
-               JOIN docentes_carreras dc USING (id_docente)
                JOIN estatus_docentes ed USING (id_estatus_docente)
-               WHERE dc.id_carrera = %s AND dm.id_materia = %s AND ed.estatus = 'Activo'
+               JOIN materias mat ON mat.id_materia=dm.id_materia
+               JOIN semestres sem ON sem.id_semestre=mat.id_semestre
+               WHERE sem.id_carrera = %s AND dm.id_materia = %s AND ed.estatus = 'Activo'
                  AND d.aprobado_desarrollo_docente = 1
                ORDER BY d.primer_apellido, d.primer_nombre""",
             (contexto.carrera, materias.get(cb_materia.get())),
@@ -316,9 +312,10 @@ def asignaciones(padre, contexto, seccion, preferido=None, al_guardar=None):
                 if docente is not None:
                     cursor.execute(
                         """SELECT 1 FROM docentes d JOIN docentes_materias dm USING (id_docente)
-                           JOIN docentes_carreras dc USING (id_docente)
                            JOIN estatus_docentes e USING (id_estatus_docente)
-                           WHERE d.id_docente = %s AND dm.id_materia = %s AND dc.id_carrera = %s
+                           JOIN materias mat ON mat.id_materia=dm.id_materia
+                           JOIN semestres sem ON sem.id_semestre=mat.id_semestre
+                           WHERE d.id_docente = %s AND dm.id_materia = %s AND sem.id_carrera = %s
                              AND e.estatus = 'Activo' AND d.aprobado_desarrollo_docente = 1""",
                         (docente, materia, contexto.carrera),
                     )
@@ -329,13 +326,6 @@ def asignaciones(padre, contexto, seccion, preferido=None, al_guardar=None):
                        VALUES (%s, %s, %s, %s) ON DUPLICATE KEY UPDATE id_docente=%s, id_aula_obligatoria=%s""",
                     (seccion, materia, docente, aula, docente, aula),
                 )
-                if compartida.get():
-                    cursor.execute("""INSERT INTO docencia_compartida (id_ms)
-                                   SELECT id_ms FROM materia_seccion WHERE id_seccion=%s AND id_materia=%s
-                                   ON DUPLICATE KEY UPDATE id_ms=docencia_compartida.id_ms""", (seccion, materia))
-                else:
-                    cursor.execute("""DELETE cm FROM docencia_compartida cm JOIN materia_seccion ms USING(id_ms)
-                                   WHERE ms.id_seccion=%s AND ms.id_materia=%s""", (seccion, materia))
             cargar()
             if al_guardar:
                 al_guardar()

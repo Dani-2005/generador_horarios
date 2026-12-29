@@ -6,9 +6,9 @@ from datetime import date, timedelta
 from ortools.sat.python import cp_model
 
 from unefa.conexion import transaccion
-from unefa.distribucion import exigir_continuidad, verificar_continuidad
+from unefa.distribucion import TERRENO, consolidar_terreno, exigir_continuidad, exigir_defensa, verificar_continuidad
 from unefa.horarios import _bloquear_periodo, se_solapan
-from unefa.vigencias import bloques, cortes, filas, limites
+from unefa.vigencias import bloques, carga_externa, cortes, filas, limites
 
 
 MOTIVOS = ("Ausencia temporal", "Retiro", "Cambio de asignación", "Cobertura de vacante", "Reincorporación")
@@ -71,7 +71,6 @@ def grupo(f):
 
 
 def cargar(ctx, solicitud, cursor=None):
-    from unefa.vistas.restricciones import reglas_modelo
     s = solicitud
     if not s.version or publicada(ctx, cursor) != s.version:
         raise ValueError("Actualiza la selección. Se necesita el último horario publicado de esta carrera.")
@@ -101,12 +100,14 @@ def cargar(ctx, solicitud, cursor=None):
     docentes = {}
     for d in filas(cursor, """SELECT d.id_docente,dm.id_materia,d.requiere_planta_baja,
                     CONCAT_WS(' ',d.primer_nombre,d.primer_apellido) AS nombre,
-                    LEAST(t.horas_maximas,COALESCE(cp.horas_lectivas,t.horas_maximas)) AS carga
-                FROM docentes d JOIN docentes_carreras dc USING(id_docente)
+                    LEAST(t.horas_maximas,COALESCE(cp.horas_lectivas,IF(t.nombre='Tiempo variable',0,t.horas_maximas))) AS carga
+                FROM docentes d
                 JOIN docentes_materias dm USING(id_docente) JOIN tipos_dedicacion t USING(id_dedicacion)
                 JOIN estatus_docentes ed USING(id_estatus_docente)
                 LEFT JOIN carga_lectiva_periodo cp ON cp.id_docente=d.id_docente AND cp.id_periodo=%s
-                WHERE dc.id_carrera=%s AND ed.estatus='Activo' AND d.aprobado_desarrollo_docente=1
+                JOIN materias mat ON mat.id_materia=dm.id_materia
+                JOIN semestres sem ON sem.id_semestre=mat.id_semestre
+                WHERE sem.id_carrera=%s AND ed.estatus='Activo' AND d.aprobado_desarrollo_docente=1
                 ORDER BY nombre,d.id_docente""", (ctx.periodo, ctx.carrera)):
         docentes.setdefault(d["id_docente"], d).setdefault("materias", set()).add(d["id_materia"])
     disponibles = {(d["id_docente"], d["id_dia"], d["id_bloque"]) for d in filas(cursor,
@@ -120,15 +121,14 @@ def cargar(ctx, solicitud, cursor=None):
         """SELECT id_dia,nombre_dia,id_bloque,b.hora_inicio,b.hora_fin FROM dias_semana
            CROSS JOIN bloques_horas b JOIN turnos_academicos t USING(id_turno)
            WHERE nombre_turno IN ('Diurno','Vespertino') ORDER BY id_dia,b.hora_inicio""", ())}
-    reglas = reglas_modelo(ctx, cursor=cursor)
-    escenario = Escenario(s, propios, tramos, estables, docentes, disponibles, aulas, franjas, reglas)
+    escenario = Escenario(s, propios, tramos, estables, docentes, disponibles, aulas, franjas)
     if s.hasta and s.sale is not None:
         retorno = bloques(ctx, s.hasta + timedelta(days=1), cursor=cursor)
         for f in retorno:
             if f["id_celda"] in s.ids and f["id_docente"] == s.sale:
                 if not escenario.permitido(s.sale, f, f["id_dia"], f["id_bloque"], f["id_espacio"]):
                     raise ValueError("Revisa la habilitación y disponibilidad del docente para su reincorporación.")
-        if sum(f["id_docente"] == s.sale for f in retorno) > docentes.get(s.sale, {}).get("carga", 0):
+        if carga_externa(retorno)[s.sale] > docentes.get(s.sale, {}).get("carga", 0):
             raise ValueError("Se excedería la carga del docente al reincorporarse.")
     return escenario
 
@@ -143,25 +143,31 @@ class Escenario:
     disponibles: set
     aulas: dict
     franjas: dict
-    reglas: list
 
     def margen(self, docente):
-        carga = max(sum(f["id_docente"] == docente for f in tramo) for tramo in self.tramos)
+        carga = max(carga_externa(tramo)[docente] for tramo in self.tramos)
         return self.docentes[docente]["carga"] - carga
 
+    def cabe(self, docente):
+        nuevas = [dict(self.propios[i], id_docente=docente) for i in self.solicitud.ids]
+        return all(carga_externa([*tramo, *nuevas])[docente] <= self.docentes[docente]["carga"]
+                   for tramo in self.tramos)
+
     def permitido(self, docente, f, dia, bloque, aula):
+        if f.get("terreno"):
+            b = self.franjas[dia, bloque]
+            if aula is not None or dia not in (2, 4) or (b["hora_inicio"], b["hora_fin"]) not in TERRENO:
+                return False
         espacio = self.aulas.get(aula)
-        if not espacio or f["id_aula_obligatoria"] not in (None, aula):
+        if not f.get("terreno") and (not espacio or f["id_aula_obligatoria"] not in (None, aula)):
             return False
         if docente is not None:
             d = self.docentes.get(docente)
             if not d or f["id_materia"] not in d["materias"] or (docente,dia,bloque) not in self.disponibles:
                 return False
-            if d["requiere_planta_baja"] and espacio["planta"] != 1:
+            if d["requiere_planta_baja"] and not f.get("terreno") and espacio["planta"] != 1:
                 return False
-        return not any(r["tipo_restriccion"] == "Dura" and r["dia"] in (None, dia)
-                       and r["bloque"] in (None, bloque) and (r["id_espacio"] == aula
-                       or (docente is not None and r["id_docente"] == docente)) for r in self.reglas)
+        return True
 
     def candidatos(self):
         s = self.solicitud
@@ -171,13 +177,14 @@ class Escenario:
             if pk == s.sale or not materias <= docente["materias"]:
                 continue
             margen = self.margen(pk)
-            if margen < len(s.ids):
+            if not self.cabe(pk):
                 continue
             directos = 0
             for i in s.ids:
                 f = self.propios[i]
                 if self.permitido(pk, f, f["id_dia"], f["id_bloque"], f["id_espacio"]) and not any(
                     otra["id_docente"] == pk and otra["id_dia"] == f["id_dia"] and
+                    not (f.get("terreno") and otra.get("terreno")) and
                     se_solapan(f["hora_inicio"], f["hora_fin"], otra["hora_inicio"], otra["hora_fin"])
                     for tramo in self.tramos for otra in tramo):
                     directos += 1
@@ -205,11 +212,11 @@ class Escenario:
             if (s.nivel == 1 or s.entra is None) and (dia, bloque, aula) != valores(f)[1:]:
                 raise ValueError("La reserva debe conservar el día, el bloque y el aula originales.")
             if (dia, bloque) not in self.franjas or not self.permitido(docente, f, dia, bloque, aula):
-                raise ValueError("Revisa la habilitación, disponibilidad, restricciones y accesibilidad del salón.")
+                raise ValueError("Revisa la habilitación, disponibilidad y accesibilidad del salón.")
         afectados = {grupo(self.propios[i]) for i in cambios}
         for tramo in self.tramos:
             agenda = defaultdict(list)
-            carga = Counter()
+            carga = defaultdict(set)
             cursos = []
             laboratorios = Counter()
             for f in tramo:
@@ -217,23 +224,25 @@ class Escenario:
                 docente, dia, bloque, aula = cambios.get(i, valores(f))
                 franja = self.franjas[dia, bloque]
                 if docente is not None:
-                    carga[docente] += 1
+                    carga[docente].add((dia, bloque))
                 for tipo, recurso in (("docente", docente), ("sección", f["id_seccion"]), ("salón", aula)):
                     if recurso is None:
                         continue
                     ocupados = agenda[tipo, recurso, dia]
-                    for otro, b in ocupados:
+                    for otro, b, terreno in ocupados:
+                        if tipo != "sección" and terreno and f.get("terreno") and b["id_bloque"] == bloque:
+                            continue
                         if (i in cambios or otro in cambios) and se_solapan(
                             franja["hora_inicio"], franja["hora_fin"], b["hora_inicio"], b["hora_fin"]
                         ):
                             raise ValueError(f"Conflicto de {tipo} durante la vigencia de la sustitución.")
-                    ocupados.append((i, franja))
+                    ocupados.append((i, franja, f.get("terreno")))
                 if grupo(f) in afectados:
                     cursos.append({**f, **franja})
                     tipo = self.aulas.get(aula, {}).get("tipo_espacio", "")
                     laboratorios[grupo(f)] += "laboratorio" in tipo.casefold()
             for docente in {c[0] for c in cambios.values()} - {None}:
-                if carga[docente] > self.docentes[docente]["carga"]:
+                if len(carga[docente]) > self.docentes[docente]["carga"]:
                     raise ValueError("La sustitución supera la carga semanal disponible.")
             verificar_continuidad(cursos)
             if any(laboratorios[grupo(f)] < f["horas_laboratorio"] for f in cursos):
@@ -250,7 +259,7 @@ class Escenario:
         except ValueError:
             if s.nivel == 1 or s.entra is None:
                 raise
-        if s.entra not in self.docentes or self.margen(s.entra) < len(s.ids):
+        if s.entra not in self.docentes or not self.cabe(s.entra):
             raise ValueError("El docente no tiene carga suficiente.")
         cambios = self._reorganizar()
         self.validar(cambios)
@@ -262,6 +271,7 @@ class Escenario:
         movibles = self.movibles()
         modelo = cp_model.CpModel()
         ocupacion = defaultdict(list)
+        compartidos = defaultdict(list)
         por_curso = defaultdict(list)
         opciones = defaultdict(list)
         costos = []
@@ -273,6 +283,12 @@ class Escenario:
                 for (dia, bloque), b in self.franjas.items():
                     if dia == f["id_dia"] and se_solapan(f["hora_inicio"], f["hora_fin"], b["hora_inicio"], b["hora_fin"]):
                         for campo in ("id_seccion", "id_docente", "id_espacio"):
+                            if f[campo] is None:
+                                continue
+                            if f.get("terreno") and campo != "id_seccion" and bloque == f["id_bloque"]:
+                                tipo = "docente" if campo == "id_docente" else "aula"
+                                compartidos[tipo, f[campo], dia, bloque].append(1)
+                                continue
                             bloqueados.add((campo, f[campo], dia, bloque))
 
         for i in sorted(movibles):
@@ -284,7 +300,7 @@ class Escenario:
                     continue
                 if (docente, dia, bloque) not in self.disponibles:
                     continue
-                for aula in self.aulas:
+                for aula in ((None,) if f.get("terreno") else self.aulas):
                     if ("id_espacio", aula, dia, bloque) in bloqueados:
                         continue
                     if not self.permitido(docente, f, dia, bloque, aula):
@@ -293,21 +309,22 @@ class Escenario:
                     opciones[i].append(((docente, dia, bloque, aula), var))
                     por_curso[grupo(f), dia, bloque].append(var)
                     for campo, pk in (("docente", docente), ("seccion", f["id_seccion"]), ("aula", aula)):
-                        ocupacion[campo, pk, dia, bloque].append(var)
+                        if pk is None:
+                            continue
+                        agenda = compartidos if f.get("terreno") and campo != "seccion" else ocupacion
+                        agenda[campo, pk, dia, bloque].append(var)
                     mover = (dia, bloque) != (f["id_dia"], f["id_bloque"])
                     cambiar = aula != f["id_espacio"]
                     costo = 50 * mover + 10 * (dia != f["id_dia"]) + 5 * cambiar
                     if i not in s.ids and costo:
                         costo += 100 * len(movibles)
-                    costo += sum(1 for r in self.reglas if r["tipo_restriccion"] != "Dura"
-                                 and r["dia"] in (None,dia) and r["bloque"] in (None,bloque)
-                                 and (r["id_docente"] == docente or r["id_espacio"] == aula))
                     if costo:
                         costos.append(costo * var)
             if not opciones[i]:
                 raise ValueError("No hay bloques y espacios compatibles para todas las clases seleccionadas.")
             modelo.AddExactlyOne([v for _, v in opciones[i]])
 
+        consolidar_terreno(modelo, ocupacion, compartidos)
         cruces = defaultdict(list)
         for (dia, bloque), b in self.franjas.items():
             for (otro_dia, otro), franja in self.franjas.items():
@@ -320,10 +337,11 @@ class Escenario:
                 otras = ocupacion.get((tipo, recurso, dia, otro))
                 if otras:
                     modelo.Add(sum(variables) + sum(otras) <= 1)
-        cursos = {grupo(self.propios[i]): self.propios[i]["horas_laboratorio"] for i in movibles}
-        for curso, horas in cursos.items():
+        cursos = {grupo(self.propios[i]): self.propios[i] for i in movibles}
+        for curso, materia in cursos.items():
+            horas = materia["horas_laboratorio"]
             laboratorio = [v for i, alternativas in opciones.items() if grupo(self.propios[i]) == curso
-                           for (_, _, _, a), v in alternativas if "laboratorio" in self.aulas[a]["tipo_espacio"].casefold()]
+                           for (_, _, _, a), v in alternativas if a is not None and "laboratorio" in self.aulas[a]["tipo_espacio"].casefold()]
             for tramo in self.tramos:
                 fijas = [f for f in tramo if grupo(f) == curso and f["id_celda"] not in movibles]
                 lab_fijas = sum("laboratorio" in f["tipo_espacio"].casefold() for f in fijas)
@@ -334,6 +352,7 @@ class Escenario:
                     variables = por_curso.get((curso, dia, bloque), ())
                     if variables or (dia, bloque) in fijos:
                         jornadas[dia].append((franja, sum(variables) + int((dia, bloque) in fijos)))
+                exigir_defensa(modelo, materia, jornadas)
                 for opciones_dia in jornadas.values():
                     exigir_continuidad(modelo, opciones_dia)
         modelo.Minimize(sum(costos))
@@ -363,15 +382,15 @@ def historial(ctx, cursor=None, pk=None):
 
 def detalle(ctx, pk, cursor=None):
     return filas(cursor, """SELECT vb.*,s.codigo_grupo,m.nombre_asignatura,
-              CONCAT(da.nombre_dia,' ',TIME_FORMAT(ba.hora_inicio,'%H:%i'),' · ',ea.nombre_ubicacion) AS anterior,
-              CONCAT(d.nombre_dia,' ',TIME_FORMAT(b.hora_inicio,'%H:%i'),' · ',e.nombre_ubicacion) AS nuevo
+              CONCAT(da.nombre_dia,' ',TIME_FORMAT(ba.hora_inicio,'%H:%i'),' · ',COALESCE(ea.nombre_ubicacion,'Patio')) AS anterior,
+              CONCAT(d.nombre_dia,' ',TIME_FORMAT(b.hora_inicio,'%H:%i'),' · ',COALESCE(e.nombre_ubicacion,'Patio')) AS nuevo
           FROM variacion_bloques vb JOIN variaciones_docentes v ON v.id_variacion=vb.id_variacion
           JOIN celdas_horario c ON c.id_celda=vb.id_celda AND c.id_horario_maestro=v.id_horario_maestro
           JOIN horarios_maestros h ON h.id_horario_maestro=v.id_horario_maestro
           JOIN secciones s ON s.id_seccion=c.id_seccion JOIN materias m ON m.id_materia=c.id_materia
           JOIN dias_semana da ON da.id_dia=vb.dia_anterior JOIN dias_semana d ON d.id_dia=vb.id_dia
           JOIN bloques_horas ba ON ba.id_bloque=vb.bloque_anterior JOIN bloques_horas b ON b.id_bloque=vb.id_bloque
-          JOIN espacios ea ON ea.id_espacio=vb.espacio_anterior JOIN espacios e ON e.id_espacio=vb.id_espacio
+          LEFT JOIN espacios ea ON ea.id_espacio=vb.espacio_anterior LEFT JOIN espacios e ON e.id_espacio=vb.id_espacio
           WHERE h.id_carrera=%s AND h.id_periodo=%s AND v.id_variacion=%s
           ORDER BY s.codigo_grupo,da.id_dia,ba.hora_inicio""", (ctx.carrera,ctx.periodo,pk))
 

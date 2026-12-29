@@ -24,6 +24,22 @@ class PlanificacionTest(unittest.TestCase):
         destinos = {nombre for _, grupo in GRUPOS for nombre, _ in grupo}
         self.assertTrue(all(destino in destinos for _, destino, _ in pasos))
 
+    @patch("unefa.vistas.preparacion.consultar")
+    @patch("unefa.vistas.preparacion.revisar")
+    def test_carga_compartida_entre_secciones(self, revisar, consultar):
+        consultar.return_value = [self.espacios]
+        fila = dict(nombre_asignatura="Química", id_ms=1, habilitados=1, disponibles=1,
+                    horas_laboratorio=0, horas_semanales=7, secciones=3, carga_total=18)
+        revisar.return_value = [fila]
+        diagnostico(self.contexto)
+        self.assertIn("18 de 21", fila["estado"])
+        fila.update(carga_total=0)
+        diagnostico(self.contexto)
+        self.assertEqual(fila["destino"], "Carga académica")
+        fila.update(nombre_asignatura="Defensa Integral I", horas_semanales=4, carga_total=8)
+        diagnostico(self.contexto)
+        self.assertIsNone(fila["destino"])
+
     def test_validacion_y_publicacion_de_la_ultima_version(self):
         fila = dict(nombre_asignatura="Prueba", id_ms=1, habilitados=1, disponibles=1, horas_laboratorio=1)
         with patch("unefa.vistas.preparacion.consultar", return_value=[self.espacios]), \

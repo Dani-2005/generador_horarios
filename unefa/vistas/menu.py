@@ -17,7 +17,7 @@ GRUPOS = (
                          ("Disponibilidad", "\ue823"), ("Carga académica", "\ue9d9"),
                          ("Sustituciones docentes", "\ue8ab"))),
     ("Infraestructura", (("Aulas y laboratorios", "\ue707"),)),
-    ("Planificación", (("Restricciones", "\ue72e"), ("Validación de datos", "\ue73e"),
+    ("Planificación", (("Validación de datos", "\ue73e"),
                        ("Generar horarios", "\ue945"), ("Horarios generados", "\ue787"))),
     ("Reportes", (("Por sección", "\ue902"), ("Por docente", "\ue77b"), ("Por aula", "\ue707"))),
     ("Administración", (("Usuarios", "\ue716"), ("Configuración", "\ue713"))),
@@ -117,7 +117,8 @@ def crear_menu(lateral, vistas, navegar, ajustes):
         if grupo != "Inicio":
             desplegar(grupo)
         for clave, (boton, _) in botones.items():
-            boton.configure(bg=AZUL_REY if clave == activa else AZUL_OSCURO,
+            boton._fondo_base = AZUL_REY if clave == activa else AZUL_OSCURO
+            boton.configure(bg=boton._fondo_base, activebackground="#365EDE" if clave == activa else "#1C3163",
                             fg=BLANCO if clave == activa else AZUL_CLARO)
 
     def desplazar(evento):
@@ -154,10 +155,6 @@ def crear_menu(lateral, vistas, navegar, ajustes):
             if boton.icono:
                 boton.config(image=boton.icono, text=f"  {nombre}")
             boton.pack(fill="x", padx=10, pady=1)
-            boton.bind("<Enter>", lambda e, n=nombre: e.widget.configure(
-                bg=AZUL_REY if n == activa else "#1C3163"))
-            boton.bind("<Leave>", lambda e, n=nombre: e.widget.configure(
-                bg=AZUL_REY if n == activa else AZUL_OSCURO))
             botones[nombre] = (boton, grupo)
 
     for control in (lista, menu, *menu.winfo_children(), *cabeceras.values(), *paneles.values(),

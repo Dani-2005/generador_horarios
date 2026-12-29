@@ -14,7 +14,6 @@ from unefa.vistas.secciones import vista_semestres, vista_secciones, vista_asign
 from unefa.vistas.configuracion import preferencias, vista_configuracion
 from unefa.vistas.disponibilidad import vista_disponibilidad, vista_carga
 from unefa.vistas.menu import crear_menu
-from unefa.vistas.restricciones import vista_restricciones
 from unefa.vistas.preparacion import vista_preparacion
 from unefa.datos_prueba import cargar_prueba
 from unefa.conexion import Contexto, cerrar_lectura, consultar, crear_usuario
@@ -83,6 +82,7 @@ def mostrar_aplicacion(root, usuario):
     area.pack(fill="both", expand=True)
 
     ajustes = preferencias(usuario)
+    root.ajustes_interfaz = ajustes
     activa = "Panel principal"
 
     def navegar(nombre):
@@ -96,11 +96,10 @@ def mostrar_aplicacion(root, usuario):
         "Secciones": vista_secciones,
         "Docentes": lambda p, c: vista_docentes(p, c, ajustes=ajustes),
         "Asignación de materias": vista_asignaciones,
-        "Disponibilidad": vista_disponibilidad,
+        "Disponibilidad": lambda p, c: vista_disponibilidad(p, c, ajustes=ajustes),
         "Carga académica": vista_carga,
         "Sustituciones docentes": vista_sustituciones,
         "Aulas y laboratorios": vista_espacios,
-        "Restricciones": vista_restricciones,
         "Validación de datos": lambda p, c: vista_preparacion(p, c, navegar, probar),
         "Generar horarios": lambda p, c: vista_generar_horario(p, c, navegar),
         "Horarios generados": vista_visor_horarios,
@@ -153,7 +152,7 @@ def mostrar_aplicacion(root, usuario):
                 recargar_selectores()
             contexto = Contexto(usuario, carreras.get(cb_carrera.get()), periodos.get(cb_periodo.get()))
             if nombre in ("Secciones", "Asignación de materias", "Disponibilidad", "Carga académica",
-                          "Restricciones", "Validación de datos", "Sustituciones docentes") and contexto.periodo is not None:
+                          "Validación de datos", "Sustituciones docentes") and contexto.periodo is not None:
                 verificar_migracion()
             vistas[nombre](contenido, contexto)
             if cambio and ajustes["animaciones"]:
