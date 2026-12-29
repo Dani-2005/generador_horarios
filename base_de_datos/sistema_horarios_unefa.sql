@@ -686,6 +686,93 @@ ON DUPLICATE KEY UPDATE nombre = tipos_dedicacion.nombre;
 -- Conserva las secciones anteriores con id_periodo NULL para consultar sus horarios y poder copiarlas.
 USE sistema_horarios_unefa;
 
+-- Accesibilidad: el número físico se registra en nombre_ubicacion, no en el código SICEU.
+SET @unefa_alter_planta = IF(
+  EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema = 'sistema_horarios_unefa'
+         AND table_name = 'espacios' AND column_name = 'planta'),
+  'SELECT 1',
+  'ALTER TABLE sistema_horarios_unefa.espacios ADD COLUMN planta TINYINT
+   GENERATED ALWAYS AS (CASE WHEN TRIM(nombre_ubicacion) REGEXP ''^[12]-[0-9]{2}([[:space:]]|$)''
+     THEN LEFT(TRIM(nombre_ubicacion),1) ELSE NULL END) VIRTUAL'
+);
+PREPARE unefa_migracion FROM @unefa_alter_planta;
+EXECUTE unefa_migracion;
+DEALLOCATE PREPARE unefa_migracion;
+
+SET @unefa_alter_accesibilidad = IF(
+  EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema = 'sistema_horarios_unefa'
+         AND table_name = 'docentes' AND column_name = 'requiere_planta_baja'),
+  'SELECT 1',
+  'ALTER TABLE sistema_horarios_unefa.docentes ADD COLUMN requiere_planta_baja TINYINT(1) NOT NULL DEFAULT 0'
+);
+PREPARE unefa_migracion FROM @unefa_alter_accesibilidad;
+EXECUTE unefa_migracion;
+DEALLOCATE PREPARE unefa_migracion;
+
+-- Sustituciones sobre una versión publicada. La ausencia de docente reserva el bloque.
+CREATE TABLE IF NOT EXISTS configuracion_sistema (
+  id TINYINT PRIMARY KEY CHECK (id = 1),
+  sustituciones_habilitadas BOOLEAN NOT NULL DEFAULT TRUE
+) ENGINE=InnoDB;
+INSERT IGNORE INTO configuracion_sistema (id) VALUES (1);
+
+SET @unefa_alter_variaciones = IF(
+  EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema = 'sistema_horarios_unefa'
+         AND table_name = 'variaciones_docentes' AND column_name = 'id_horario_maestro'),
+  'SELECT 1',
+  'ALTER TABLE sistema_horarios_unefa.variaciones_docentes
+   MODIFY id_docente_sale INT NULL, MODIFY id_docente_entra INT NULL,
+   MODIFY estado ENUM(''Pendiente'',''Aprobada'',''Rechazada'',''En evaluación'') NOT NULL DEFAULT ''Pendiente'',
+   ADD COLUMN id_horario_maestro INT NULL,
+   ADD COLUMN fecha_fin DATE NULL,
+   ADD COLUMN nivel TINYINT NOT NULL DEFAULT 1,
+   ADD COLUMN id_usuario_resolucion INT NULL,
+   ADD COLUMN fecha_resolucion DATETIME NULL,
+   ADD CONSTRAINT fk_var_horario FOREIGN KEY (id_horario_maestro) REFERENCES horarios_maestros(id_horario_maestro),
+   ADD CONSTRAINT fk_var_resolucion FOREIGN KEY (id_usuario_resolucion) REFERENCES usuarios(id_usuario),
+   ADD CONSTRAINT chk_var_fechas CHECK (fecha_fin IS NULL OR fecha_fin >= fecha_efectiva)'
+);
+PREPARE unefa_migracion FROM @unefa_alter_variaciones;
+EXECUTE unefa_migracion;
+DEALLOCATE PREPARE unefa_migracion;
+
+CREATE TABLE IF NOT EXISTS variacion_bloques (
+  id_variacion INT NOT NULL,
+  id_celda INT NOT NULL,
+  sustituir BOOLEAN NOT NULL,
+  docente_anterior INT NULL,
+  dia_anterior INT NOT NULL,
+  bloque_anterior INT NOT NULL,
+  espacio_anterior INT NOT NULL,
+  id_docente INT NULL,
+  id_dia INT NOT NULL,
+  id_bloque INT NOT NULL,
+  id_espacio INT NOT NULL,
+  PRIMARY KEY(id_variacion,id_celda),
+  FOREIGN KEY (id_variacion) REFERENCES variaciones_docentes(id_variacion),
+  FOREIGN KEY (id_celda) REFERENCES celdas_horario(id_celda),
+  FOREIGN KEY (docente_anterior) REFERENCES docentes(id_docente),
+  FOREIGN KEY (espacio_anterior) REFERENCES espacios(id_espacio),
+  FOREIGN KEY (dia_anterior) REFERENCES dias_semana(id_dia),
+  FOREIGN KEY (bloque_anterior) REFERENCES bloques_horas(id_bloque),
+  FOREIGN KEY (id_docente) REFERENCES docentes(id_docente),
+  FOREIGN KEY (id_espacio) REFERENCES espacios(id_espacio),
+  FOREIGN KEY (id_dia) REFERENCES dias_semana(id_dia),
+  FOREIGN KEY (id_bloque) REFERENCES bloques_horas(id_bloque)
+);
+
+SET @unefa_alter_aula_obligatoria = IF(
+  EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema = 'sistema_horarios_unefa'
+         AND table_name = 'materia_seccion' AND column_name = 'id_aula_obligatoria'),
+  'SELECT 1',
+  'ALTER TABLE sistema_horarios_unefa.materia_seccion ADD COLUMN id_aula_obligatoria INT NULL,
+   ADD CONSTRAINT fk_ms_aula_obligatoria FOREIGN KEY (id_aula_obligatoria)
+   REFERENCES sistema_horarios_unefa.espacios(id_espacio)'
+);
+PREPARE unefa_migracion FROM @unefa_alter_aula_obligatoria;
+EXECUTE unefa_migracion;
+DEALLOCATE PREPARE unefa_migracion;
+
 SET @unefa_alter_secciones = IF(
   EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema = 'sistema_horarios_unefa'
          AND table_name = 'secciones' AND column_name = 'id_periodo'),
@@ -831,12 +918,21 @@ CREATE TABLE IF NOT EXISTS responsables_espacios (
 -- Pensum diurno 2010 de Ingeniería de Sistemas.
 -- Ejecutar como script completo en una conexión autorizada de MySQL Workbench.
 -- Requiere el esquema sistema_horarios_unefa y sus tablas carreras, semestres y materias.
--- Agrega las 53 materias con código. Las electivas y la pasantía quedan fuera de la carga.
--- Se conservan los registros existentes. Ante una discrepancia, se revierte toda la carga.
+-- Las claves SIS-07/08-ET y ENT son internas. TGR-30010 no tiene bloques semanales.
+CREATE TABLE IF NOT EXISTS pensum_sistemas_2010 (
+  codigo VARCHAR(20) PRIMARY KEY,
+  asignatura VARCHAR(150) NOT NULL,
+  semestre TINYINT NULL,
+  teoria TINYINT NOT NULL,
+  practica TINYINT NOT NULL,
+  laboratorio TINYINT NOT NULL,
+  uc TINYINT NOT NULL,
+  requisitos VARCHAR(80) NOT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
-DROP PROCEDURE IF EXISTS sistema_horarios_unefa.cargar_pensum_sistemas_2010_p53_5a91f2;
+DROP PROCEDURE IF EXISTS sistema_horarios_unefa.cargar_pensum_sistemas_2010_p59;
 DELIMITER $$
-CREATE PROCEDURE sistema_horarios_unefa.cargar_pensum_sistemas_2010_p53_5a91f2()
+CREATE PROCEDURE sistema_horarios_unefa.cargar_pensum_sistemas_2010_p59()
 SQL SECURITY INVOKER
 BEGIN
   DECLARE bloqueo INT DEFAULT 0;
@@ -851,7 +947,6 @@ BEGIN
   BEGIN
     ROLLBACK;
     IF bloqueo = 1 THEN
-      DROP TEMPORARY TABLE IF EXISTS unefa_pensum_2010_p53_5a91f2;
       DO RELEASE_LOCK('unefa:pensum:diurno-2010:sis');
     END IF;
     RESIGNAL;
@@ -862,71 +957,74 @@ BEGIN
     SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Hay otra carga del pensum en curso.';
   END IF;
 
-  CREATE TEMPORARY TABLE unefa_pensum_2010_p53_5a91f2 (
-    codigo VARCHAR(20) PRIMARY KEY,
-    asignatura VARCHAR(150) NOT NULL,
-    semestre TINYINT NOT NULL,
-    teoria TINYINT NOT NULL,
-    practica TINYINT NOT NULL,
-    laboratorio TINYINT NOT NULL
-  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
-
-  INSERT INTO unefa_pensum_2010_p53_5a91f2 VALUES
-    ('ADG-25132', 'Educación Ambiental', 1, 2, 1, 0),
-    ('ADG-25123', 'Hombre, Sociedad, Ciencia y Tec.', 1, 2, 2, 0),
-    ('IDM-24113', 'Inglés I', 1, 2, 2, 0),
-    ('MAT-21212', 'Dibujo', 1, 1, 3, 0),
-    ('MAT-21215', 'Matemática I', 1, 4, 2, 0),
-    ('MAT-21524', 'Geometría Analítica', 1, 3, 2, 0),
-    ('ADG-25131', 'Seminario I', 1, 1, 0, 0),
-    ('DIN-21113', 'Defensa Integral de la Nación I', 1, 2, 2, 0),
-    ('IDM-24123', 'Inglés II', 2, 2, 2, 0),
-    ('QUF-22014', 'Química General', 2, 2, 2, 3),
-    ('QUF-23015', 'Física I', 2, 4, 2, 2),
-    ('MAT-21225', 'Matemática II', 2, 4, 2, 0),
-    ('MAT-21114', 'Álgebra Lineal', 2, 2, 4, 0),
-    ('ADG-25141', 'Seminario II', 2, 1, 0, 0),
-    ('DIN-21123', 'Defensa Integral de la Nación II', 2, 2, 2, 0),
-    ('QUF-23025', 'Física II', 3, 4, 2, 2),
-    ('MAT-21235', 'Matemática III', 3, 4, 2, 0),
-    ('MAT-21414', 'Probabilidades y Estadística', 3, 2, 4, 0),
-    ('SYC-22113', 'Programación', 3, 2, 0, 3),
-    ('AGG-22313', 'Sistemas Administrativos', 3, 3, 3, 0),
-    ('DIN-21133', 'Defensa Integral de la Nación III', 3, 2, 2, 0),
-    ('SYC-32114', 'Teoría de los Sistemas', 4, 3, 3, 0),
-    ('MAT-31714', 'Cálculo Numérico', 4, 3, 3, 0),
-    ('MAT-31214', 'Lógica Matemática', 4, 3, 3, 0),
-    ('SYC-32225', 'Lenguajes de Programación I', 4, 4, 0, 3),
-    ('SYC-32414', 'Procesamiento de Datos', 4, 3, 0, 3),
-    ('AGL-30214', 'Sistemas de Producción', 4, 3, 3, 0),
-    ('DIN-31143', 'Defensa Integral de la Nación IV', 4, 2, 2, 0),
-    ('MAT-31114', 'Teoría de Grafos', 5, 3, 3, 0),
-    ('SYC-32235', 'Lenguajes de Programación II', 5, 4, 0, 3),
-    ('MAT-30925', 'Investigación de Operaciones', 5, 4, 3, 0),
-    ('ELN-30514', 'Circuitos Lógicos', 5, 3, 2, 0),
-    ('SYC-32514', 'Análisis de Sistemas', 5, 3, 3, 0),
-    ('SYC-32614', 'Bases de Datos', 5, 3, 0, 3),
-    ('DIN-31153', 'Defensa Integral de la Nación V', 5, 2, 2, 0),
-    ('MAT-30935', 'Optimización No Lineal', 6, 4, 3, 0),
-    ('SYC-32245', 'Lenguajes de Programación III', 6, 4, 0, 3),
-    ('MAT-31414', 'Procesos Estocásticos', 6, 3, 3, 0),
-    ('SYC-30525', 'Arquitectura del Computador', 6, 4, 3, 0),
-    ('SYC-32524', 'Diseño de Sistemas', 6, 3, 3, 0),
-    ('SYC-30834', 'Sistemas Operativos', 6, 3, 0, 3),
-    ('DIN-31163', 'Defensa Integral de la Nación VI', 6, 2, 2, 0),
-    ('SYC-32714', 'Implantación de Sistemas', 7, 3, 3, 0),
-    ('ADG-30214', 'Metodología de la Investigación', 7, 3, 2, 0),
-    ('MAT-30945', 'Simulación y Modelos', 7, 4, 0, 3),
-    ('SYC-31644', 'Redes', 7, 3, 0, 3),
-    ('ADG-30224', 'Gerencia de la Informática', 7, 3, 2, 0),
-    ('DIN-31173', 'Defensa Integral de la Nación VII', 7, 2, 2, 0),
-    ('MAT-31314', 'Teoría de Decisiones', 8, 3, 2, 0),
-    ('SYC-32814', 'Auditoría de Sistemas', 8, 3, 3, 0),
-    ('CJU-37314', 'Marco Legal para el Ejercicio de la Ingeniería', 8, 4, 0, 0),
-    ('TTC-31154', 'Teleprocesos', 8, 3, 3, 0),
-    ('DIN-31183', 'Defensa Integral de la Nación VIII', 8, 2, 2, 0);
-
   START TRANSACTION;
+
+  INSERT INTO pensum_sistemas_2010
+    (codigo, asignatura, semestre, teoria, practica, laboratorio, uc, requisitos)
+  VALUES
+    ('ADG-25132', 'Educación Ambiental', 1, 2, 1, 0, 2, ''),
+    ('ADG-25123', 'Hombre, Sociedad, Ciencia y Tec.', 1, 2, 2, 0, 3, ''),
+    ('IDM-24113', 'Inglés I', 1, 2, 2, 0, 3, ''),
+    ('MAT-21212', 'Dibujo', 1, 1, 3, 0, 2, ''),
+    ('MAT-21215', 'Matemática I', 1, 4, 2, 0, 5, 'CO.MAT-21524'),
+    ('MAT-21524', 'Geometría Analítica', 1, 3, 2, 0, 4, 'CO.MAT-21215'),
+    ('ADG-25131', 'Seminario I', 1, 1, 0, 0, 1, ''),
+    ('DIN-21113', 'Defensa Integral de la Nación I', 1, 2, 2, 0, 3, ''),
+    ('IDM-24123', 'Inglés II', 2, 2, 2, 0, 3, 'IDM-24113'),
+    ('QUF-22014', 'Química General', 2, 2, 2, 3, 4, ''),
+    ('QUF-23015', 'Física I', 2, 4, 2, 2, 5, 'MAT-21215/MAT-21524'),
+    ('MAT-21225', 'Matemática II', 2, 4, 2, 0, 5, 'MAT-21215/MAT-21524'),
+    ('MAT-21114', 'Álgebra Lineal', 2, 2, 4, 0, 4, 'MAT-21215/MAT-21524'),
+    ('ADG-25141', 'Seminario II', 2, 1, 0, 0, 1, 'ADG-25131'),
+    ('DIN-21123', 'Defensa Integral de la Nación II', 2, 2, 2, 0, 3, 'DIN-21113'),
+    ('QUF-23025', 'Física II', 3, 4, 2, 2, 5, 'QUF-23015/MAT-21225'),
+    ('MAT-21235', 'Matemática III', 3, 4, 2, 0, 5, 'MAT-21225'),
+    ('MAT-21414', 'Probabilidades y Estadística', 3, 2, 4, 0, 4, 'MAT-21225'),
+    ('SYC-22113', 'Programación', 3, 2, 0, 3, 3, 'MAT-21114'),
+    ('AGG-22313', 'Sistemas Administrativos', 3, 3, 3, 0, 4, ''),
+    ('DIN-21133', 'Defensa Integral de la Nación III', 3, 2, 2, 0, 3, 'DIN-21123'),
+    ('SYC-32114', 'Teoría de los Sistemas', 4, 3, 3, 0, 4, ''),
+    ('MAT-31714', 'Cálculo Numérico', 4, 3, 3, 0, 4, 'MAT-21235'),
+    ('MAT-31214', 'Lógica Matemática', 4, 3, 3, 0, 4, 'MAT-21114'),
+    ('SYC-32225', 'Lenguajes de Programación I', 4, 4, 0, 3, 5, 'SYC-22113'),
+    ('SYC-32414', 'Procesamiento de Datos', 4, 3, 0, 3, 4, 'SYC-22113'),
+    ('AGL-30214', 'Sistemas de Producción', 4, 3, 3, 0, 4, 'AGG-22313'),
+    ('DIN-31143', 'Defensa Integral de la Nación IV', 4, 2, 2, 0, 3, 'DIN-21133'),
+    ('MAT-31114', 'Teoría de Grafos', 5, 3, 3, 0, 4, 'MAT-31213/MAT-21413'),
+    ('SYC-32235', 'Lenguajes de Programación II', 5, 4, 0, 3, 5, 'SYC-32225'),
+    ('MAT-30925', 'Investigación de Operaciones', 5, 4, 3, 0, 5, 'MAT-31714'),
+    ('ELN-30514', 'Circuitos Lógicos', 5, 3, 2, 0, 4, 'MAT-31214'),
+    ('SYC-32514', 'Análisis de Sistemas', 5, 3, 3, 0, 4, 'SYC-32114'),
+    ('SYC-32614', 'Bases de Datos', 5, 3, 0, 3, 4, 'SYC-32114'),
+    ('DIN-31153', 'Defensa Integral de la Nación V', 5, 2, 2, 0, 3, 'DIN-31143'),
+    ('MAT-30935', 'Optimización No Lineal', 6, 4, 3, 0, 5, 'MAT-30925'),
+    ('SYC-32245', 'Lenguajes de Programación III', 6, 4, 0, 3, 5, 'SYC-32235'),
+    ('MAT-31414', 'Procesos Estocásticos', 6, 3, 3, 0, 4, 'MAT-30925/MAT-31114'),
+    ('SYC-30525', 'Arquitectura del Computador', 6, 4, 3, 0, 5, 'ELN-30514'),
+    ('SYC-32524', 'Diseño de Sistemas', 6, 3, 3, 0, 4, 'SYC-32514'),
+    ('SYC-30834', 'Sistemas Operativos', 6, 3, 0, 3, 4, 'CO-SYC-30525'),
+    ('DIN-31163', 'Defensa Integral de la Nación VI', 6, 2, 2, 0, 3, 'DIN-31153'),
+    ('ACT-13010', 'Cultura y Comunicación', 6, 2, 0, 0, 0, ''),
+    ('SYC-32714', 'Implantación de Sistemas', 7, 3, 3, 0, 4, 'SYC-32524'),
+    ('ADG-30214', 'Metodología de la Investigación', 7, 3, 2, 0, 4, ''),
+    ('MAT-30945', 'Simulación y Modelos', 7, 4, 0, 3, 5, 'MAT-30935/MAT-31414'),
+    ('SYC-31644', 'Redes', 7, 3, 0, 3, 4, 'SYC-30834'),
+    ('ADG-30224', 'Gerencia de la Informática', 7, 3, 2, 0, 4, ''),
+    ('SIS-07-ET', 'Electiva Técnica', 7, 3, 0, 0, 3, ''),
+    ('SIS-07-ENT', 'Electiva No Técnica', 7, 3, 0, 0, 3, ''),
+    ('DIN-31173', 'Defensa Integral de la Nación VII', 7, 2, 2, 0, 3, 'DIN-31163'),
+    ('MAT-31314', 'Teoría de Decisiones', 8, 3, 2, 0, 4, 'MAT-30945'),
+    ('SYC-32814', 'Auditoría de Sistemas', 8, 3, 3, 0, 4, 'SYC-32714'),
+    ('CJU-37314', 'Marco Legal para el Ejercicio de la Ingeniería', 8, 4, 0, 0, 4, ''),
+    ('TTC-31154', 'Teleprocesos', 8, 3, 3, 0, 4, 'SYC-31644'),
+    ('SIS-08-ET', 'Electiva Técnica', 8, 3, 0, 0, 3, ''),
+    ('SIS-08-ENT', 'Electiva No Técnica', 8, 3, 0, 0, 3, ''),
+    ('DIN-31183', 'Defensa Integral de la Nación VIII', 8, 2, 2, 0, 3, 'DIN-31173'),
+    ('ACT-11010', 'Tradición, Cultura y Folklore Local', 8, 2, 0, 0, 0, ''),
+    ('TGR-30010', 'Trabajo Especial de Grado', NULL, 0, 0, 0, 10, '214 UC')
+  AS nuevo ON DUPLICATE KEY UPDATE
+    asignatura=nuevo.asignatura, semestre=nuevo.semestre, teoria=nuevo.teoria,
+    practica=nuevo.practica, laboratorio=nuevo.laboratorio, uc=nuevo.uc, requisitos=nuevo.requisitos;
 
   SELECT COUNT(*), MIN(id_carrera) INTO coincidencias, carrera
   FROM sistema_horarios_unefa.carreras
@@ -951,14 +1049,14 @@ BEGIN
 
   INSERT INTO sistema_horarios_unefa.semestres (id_carrera, numero_semestre)
   SELECT DISTINCT carrera, p.semestre
-  FROM unefa_pensum_2010_p53_5a91f2 p
+  FROM pensum_sistemas_2010 p
   LEFT JOIN sistema_horarios_unefa.semestres s
     ON s.id_carrera = carrera AND s.numero_semestre = p.semestre
-  WHERE s.id_semestre IS NULL;
+  WHERE p.semestre IS NOT NULL AND s.id_semestre IS NULL;
   SET semestres_creados = ROW_COUNT();
 
   SELECT GROUP_CONCAT(m.codigo_materia ORDER BY m.codigo_materia SEPARATOR ', ') INTO conflictos
-  FROM unefa_pensum_2010_p53_5a91f2 p
+  FROM pensum_sistemas_2010 p
   JOIN sistema_horarios_unefa.materias m ON m.codigo_materia = p.codigo
   JOIN sistema_horarios_unefa.semestres s ON s.id_carrera = carrera AND s.numero_semestre = p.semestre
   WHERE m.id_semestre <> s.id_semestre
@@ -973,21 +1071,22 @@ BEGIN
   INSERT INTO sistema_horarios_unefa.materias
     (codigo_materia, nombre_asignatura, id_semestre, horas_teoricas, horas_practicas, horas_laboratorio)
   SELECT p.codigo, p.asignatura, s.id_semestre, p.teoria, p.practica, p.laboratorio
-  FROM unefa_pensum_2010_p53_5a91f2 p
+  FROM pensum_sistemas_2010 p
   JOIN sistema_horarios_unefa.semestres s ON s.id_carrera = carrera AND s.numero_semestre = p.semestre
   LEFT JOIN sistema_horarios_unefa.materias m ON m.codigo_materia = p.codigo
   WHERE m.id_materia IS NULL;
   SET materias_creadas = ROW_COUNT();
 
-  DROP TEMPORARY TABLE unefa_pensum_2010_p53_5a91f2;
   COMMIT;
   DO RELEASE_LOCK('unefa:pensum:diurno-2010:sis');
-  SELECT nombre AS carrera, semestres_creados, materias_creadas, 53 - materias_creadas AS materias_existentes;
+  SELECT nombre AS carrera, semestres_creados, materias_creadas, 59 - materias_creadas AS materias_existentes;
 END$$
 DELIMITER ;
 
-CALL sistema_horarios_unefa.cargar_pensum_sistemas_2010_p53_5a91f2();
-DROP PROCEDURE sistema_horarios_unefa.cargar_pensum_sistemas_2010_p53_5a91f2;
+CALL sistema_horarios_unefa.cargar_pensum_sistemas_2010_p59();
+DROP PROCEDURE sistema_horarios_unefa.cargar_pensum_sistemas_2010_p59;
+GRANT SELECT ON sistema_horarios_unefa.pensum_sistemas_2010 TO rol_coordinador;
+
 INSERT INTO responsables_espacios (id_espacio, id_carrera)
 SELECT e.id_espacio, c.id_carrera FROM tmp_espacios_sistemas_2023 t
 JOIN espacios e ON e.codigo_aula = t.codigo
@@ -1015,3 +1114,6 @@ CREATE TABLE IF NOT EXISTS bloques_solo_siceu (
     REFERENCES celdas_horario (id_celda) ON DELETE CASCADE
 );
 GRANT SELECT, INSERT, DELETE ON sistema_horarios_unefa.bloques_solo_siceu TO rol_coordinador;
+GRANT INSERT, UPDATE ON sistema_horarios_unefa.variaciones_docentes TO rol_coordinador;
+GRANT SELECT, INSERT ON sistema_horarios_unefa.variacion_bloques TO rol_coordinador;
+GRANT SELECT ON sistema_horarios_unefa.configuracion_sistema TO rol_coordinador;

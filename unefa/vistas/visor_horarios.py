@@ -4,8 +4,9 @@ from tkinter import messagebox, ttk
 from mysql.connector import Error
 
 from unefa.horarios import avanzar_estado, celdas, guardar_presencialidad, mover_bloque, versiones
+from unefa.vistas.vigencia import SelectorFecha
 from unefa.vistas.catalogos import pares
-from unefa.vistas.interfaz import dialogo, informar_error, llenar, opciones, tabla, titulo
+from unefa.vistas.interfaz import avisar_seleccion, dialogo, informar_error, llenar, opciones, tabla, titulo
 from unefa.vistas.planificacion import verificar_migracion
 
 
@@ -59,7 +60,7 @@ def decidir_presenciales(padre, contexto, version, filas, recargar, grupo=None):
     def marcar(presencial):
         seleccion = lista.selection()
         if not seleccion:
-            messagebox.showinfo("Horas presenciales", "Selecciona uno o varios bloques.", parent=ventana)
+            avisar_seleccion(lista, "uno o varios bloques")
             return
         for pk in seleccion:
             estados[int(pk)] = presencial
@@ -88,7 +89,7 @@ def decidir_presenciales(padre, contexto, version, filas, recargar, grupo=None):
 
 
 def vista_visor_horarios(padre, contexto):
-    titulo(padre, "Horarios", "Consulta, revisa y publica las versiones del período seleccionado.")
+    titulo(padre, "Horarios generados", "Consulta, revisa y publica las versiones del período seleccionado.")
     if contexto.carrera is None or contexto.periodo is None:
         ttk.Label(padre, text="Selecciona la carrera y el período académico.").pack(anchor="w")
         return
@@ -99,6 +100,7 @@ def vista_visor_horarios(padre, contexto):
     ttk.Label(fila_version, text="Versión").pack(side="left", padx=(0, 8))
     selector = ttk.Combobox(fila_version, state="readonly", width=32)
     selector.pack(side="left", padx=(0, 8))
+    consulta = SelectorFecha(padre, contexto, lambda: cargar_version(conservar=True))
     filtro_frame = ttk.Frame(padre)
     filtro_frame.pack(fill="x", pady=(0, 10))
     filtros = {
@@ -132,7 +134,7 @@ def vista_visor_horarios(padre, contexto):
     def seleccionadas():
         pk = grupos.get(elemento.get())
         campo, _ = filtros[tipo.get()]
-        return [f for f in almacen if (pk is None or f[campo] == pk)
+        return [f for f in almacen if (elemento.get() == "Todos" or f[campo] == pk)
                 and (tipo.get() != "Laboratorio" or "laboratorio" in f["tipo_espacio"].casefold())]
 
     def render(*_):
@@ -149,10 +151,12 @@ def vista_visor_horarios(padre, contexto):
             valores = [f"{hora(franja[0])}–{hora(franja[1])}"]
             for dia in range(1, 7):
                 celdas_dia = dias.get(dia, ())
-                valores.append(" / ".join(("Solo SICEU · " if not f["presencial"] else "") +
-                                         f"{f['nombre_asignatura']} · {f['codigo_aula']}" for f in celdas_dia))
+                valores.append(" / ".join(("Vacante · " if f["id_docente"] is None else "") +
+                                         ("Solo SICEU · " if not f["presencial"] else "") +
+                                         f"{f['nombre_asignatura']} · {f['nombre_ubicacion']}" for f in celdas_dia))
                 detalle_bloques[str(i), dia] = "\n".join(
-                    f"{f['codigo_grupo']} · {f['nombre_asignatura']} · {f['docente']} · {f['codigo_aula']}"
+                    f"{f['codigo_grupo']} · {f['nombre_asignatura']} · {f['docente']} · "
+                    f"{f['nombre_ubicacion']} ({f['codigo_aula']})"
                     for f in celdas_dia
                 )
             filas.append((i, valores))
@@ -166,7 +170,11 @@ def vista_visor_horarios(padre, contexto):
             if campo == "numero_semestre":
                 return f"{fila[etiqueta]}.º semestre"
             if campo == "id_docente":
+                if fila[campo] is None:
+                    return fila[etiqueta]
                 return f"{fila[etiqueta]} · {fila['cedula']}"
+            if campo == "id_espacio":
+                return f"{fila['nombre_ubicacion']} · {fila['codigo_aula']}"
             return str(fila[etiqueta])
 
         items = {
@@ -177,20 +185,24 @@ def vista_visor_horarios(padre, contexto):
         grupos.update(opciones(elemento, sorted(items.items(), key=lambda item: item[1]), vacio="Todos"))
         render()
 
-    def cargar_version(*_):
+    def cargar_version(*_, conservar=False):
+        previo = elemento.get() if conservar else None
         version = versiones_por_etiqueta.get(selector.get())
-        almacen[:] = celdas(contexto, version["id_horario_maestro"]) if version else []
+        almacen[:] = celdas(contexto, version["id_horario_maestro"], consulta.fecha, consulta.original) if version else []
         siguiente = {"Borrador": "Marcar como revisado", "Revisado": "Publicar"}
         texto = siguiente.get(version["estado"]) if version else None
         ajustar.state(["!disabled"] if version and version["estado"] == "Borrador" else ["disabled"])
         presencial.state(["!disabled"] if version and version["estado"] == "Borrador" and almacen else ["disabled"])
-        if texto and not contexto.usuario.administrador:
+        if texto:
             boton.config(text=texto)
             boton.state(["!disabled"])
         else:
             boton.config(text="Cambiar estado")
             boton.state(["disabled"])
         cargar_filtro()
+        if previo in grupos:
+            elemento.set(previo)
+            render()
 
     def cargar(preferida=None):
         filas = versiones(contexto)
@@ -203,8 +215,10 @@ def vista_visor_horarios(padre, contexto):
 
     def cambiar_estado():
         version = versiones_por_etiqueta.get(selector.get())
+        aviso = ("\nLas sustituciones de versiones anteriores se conservarán solo en esas versiones."
+                 if version and version["estado"] == "Revisado" else "")
         if not version or not messagebox.askyesno(
-            "Estado de la versión", f"¿Confirmas la acción «{boton.cget('text')}»?", parent=padre,
+            "Estado de la versión", f"¿Confirmas la acción «{boton.cget('text')}»?{aviso}", parent=padre,
         ):
             return
         try:
@@ -260,10 +274,9 @@ def vista_visor_horarios(padre, contexto):
     presencial = ttk.Button(fila_version, text="Horas presenciales", command=configurar_presenciales)
     ajustar = ttk.Button(fila_version, text="Ajustar bloque", command=editar_bloque)
     boton = ttk.Button(fila_version, text="Cambiar estado", style="Primary.TButton", command=cambiar_estado)
-    if not contexto.usuario.administrador:
-        boton.pack(side="left")
-        ajustar.pack(side="left", padx=6)
-        presencial.pack(side="left")
+    boton.pack(side="left")
+    ajustar.pack(side="left", padx=6)
+    presencial.pack(side="left")
     selector.bind("<<ComboboxSelected>>", cargar_version)
     tipo.bind("<<ComboboxSelected>>", cargar_filtro)
     elemento.bind("<<ComboboxSelected>>", render)

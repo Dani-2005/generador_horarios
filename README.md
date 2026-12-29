@@ -22,13 +22,13 @@ Ejecuta los comandos de esta guía desde la raíz del proyecto.
 2. Instala o actualiza la base del proyecto con MySQL 8.0.29 o posterior. El script conserva las cuentas y los horarios existentes.
 
    ```powershell
-   mysql -h localhost -P 3306 -u root -p --default-character-set=utf8mb4 -e "source base_de_datos/sistema_horarios_unefa.sql"
+   mysql -h 127.0.0.1 -P 3306 -u root -p --default-character-set=utf8mb4 -e "source base_de_datos/sistema_horarios_unefa.sql"
    ```
 3. En la terminal de la aplicación, configura la conexión si los valores locales no coinciden. La contraseña se toma del entorno. La cuenta de conexión necesita acceso a la base, permisos sobre las tablas utilizadas y permiso de ejecución de `sp_validar_celda`.
 
    | Variable | Valor inicial |
    |---|---|
-   | `UNEFA_DB_HOST` | `localhost` |
+   | `UNEFA_DB_HOST` | `127.0.0.1` |
    | `UNEFA_DB_PORT` | `3306` |
    | `UNEFA_DB_NAME` | `sistema_horarios_unefa` |
    | `UNEFA_DB_USER` | `root` |
@@ -37,22 +37,90 @@ Ejecuta los comandos de esta guía desde la raíz del proyecto.
 4. Si la tabla `usuarios` está vacía, ejecuta `python app.py --crear-superadmin --pedir-clave-db`. Tras introducir la clave de MySQL, crea el usuario de la aplicación con su correo y una contraseña de al menos 12 caracteres.
 5. Ejecuta `python app.py --pedir-clave-db` e inicia sesión. Si ya configuraste `UNEFA_DB_PASSWORD`, puedes omitir `--pedir-clave-db`.
 
+## Recordar la cuenta en Windows
+
+En la pantalla de acceso, activa el interruptor **Recordar mis credenciales en esta PC** y pulsa **Entrar**. Tras validar la cuenta, la aplicación guarda el usuario y la contraseña en el Administrador de credenciales de Windows. Se recuerda una cuenta por perfil de Windows y base de datos. Esta opción es independiente de la clave de MySQL.
+
+La siguiente vez, pulsa **Entrar** para validar la cuenta guardada. Usa **Escribir otra** para cambiar la contraseña o **Olvidar cuenta** para borrar las credenciales de este equipo. Cerrar sesión conserva la cuenta recordada. Cualquiera con acceso a tu sesión de Windows podrá entrar con ella, así que evita activarla si compartes la sesión.
+
+## Navegación
+
+Los formularios se abren centrados sobre la ventana desde la que los llamas. Puedes moverlos después de abrirlos.
+
+Para editar, eliminar o realizar una acción sobre un registro, selecciona su fila en la tabla. Si falta la selección, la aplicación indica qué debes elegir y devuelve el foco a la tabla. Puedes crear registros y copiar un período sin seleccionar filas.
+
+El **Panel principal** muestra los diez pasos de planificación para la carrera y el período elegidos. Pulsa un paso para abrir su pantalla o usa **Continuar** para ir al primer pendiente. La revisión indica si hay datos suficientes para intentar la generación. La compatibilidad final de los horarios se comprueba al generar.
+
+Pulsa el nombre de una categoría para desplegarla. El botón **Menú** oculta la barra lateral. En **Administración → Configuración**, el superadministrador puede activar o desactivar las animaciones del menú, los interruptores y las transiciones entre pantallas. Pulsa **Guardar preferencias** para aplicar la selección a tu cuenta en este equipo.
+
+## Planta de los salones y accesibilidad
+
+En **Infraestructura → Aulas y laboratorios**, escribe el número de salón en **Ubicación**. El sistema reconoce `1-15` como planta baja y `2-09` como planta alta. El campo **Código** corresponde al identificador interno. Para un laboratorio con ubicación confirmada, puedes anteponer el número al nombre, por ejemplo `1-05 Laboratorio`. Si falta el número, la planta aparece como **Sin identificar**.
+
+En **Gestión docente → Docentes → Nuevo** o **Editar**, usa los interruptores **Aprobado por Desarrollo Docente** y **Requiere clases en planta baja**. Cada uno muestra **Sí** o **No**. Pulsa **Guardar** para aplicar los cambios. El requisito de planta baja se aplica a todas las materias y períodos de ese docente. El sistema solo acepta espacios confirmados de planta baja, incluidos los laboratorios. Los horarios ya publicados se conservan.
+
+El generador intenta mantener el mismo salón para clases consecutivas de una sección. Si necesita cambiarlo, favorece permanecer en la misma planta. El salón base se configura en **Gestión académica → Secciones → Editar**. Las preferencias pueden ceder ante los requisitos de accesibilidad, laboratorio y disponibilidad.
+
+## Distribución de las clases
+
+- Los bloques de una misma materia, sección y día deben ir seguidos. Tres bloques desde las 7:00 terminan a las 9:15. La materia puede repartirse entre varios días. El receso del mediodía separa dos franjas, por lo que una misma materia no se puede partir entre mañana y tarde en un solo día.
+- El motor intenta evitar bloques libres entre clases de una sección. Cada hueco representa un bloque lectivo de 45 minutos. El descanso de 12:15 a 13:00 queda fuera del conteo. Las horas anteriores a la primera clase y posteriores a la última tampoco son huecos.
+- Se favorece la mañana con un peso menor que los huecos. La tarde sigue disponible cuando sea necesaria.
+- Para fijar un salón, abre **Gestión docente → Asignación de materias → Materias y docentes**, elige la materia y el espacio y pulsa **Guardar asignación**. El salón es obligatorio para todos sus bloques en esa sección y período. Si hay prácticas, elige un laboratorio compatible o deja **Automático**. Al copiar el período se conserva la elección.
+
+## Comparar propuestas
+
+En **Planificación → Generar horarios** elige de una a tres alternativas. El resumen cuenta los bloques de mañana, tarde y huecos de todas las secciones, además de los cambios de salón entre clases consecutivas. Selecciona una sección y pulsa **Comparar** para revisar las diferencias por día y hora.
+
+Cada alternativa cambia la distribución horaria de al menos una materia. Pueden aparecer menos opciones si no existe otra distribución o se termina el tiempo de búsqueda. Solo se guarda la opción elegida al pulsar **Guardar como borrador**. Al salir o repetir la búsqueda se descartan las propuestas sin guardar.
+
+## Pensum de Sistemas
+
+En **Gestión académica → Pensum** puedes consultar el plan diurno de 2010 con las actividades del núcleo. Las columnas T, P y L indican horas semanales de teoría, práctica y laboratorio. UC indica unidades de crédito. Las 59 asignaturas suman 214 UC. El Trabajo Especial de Grado (`TGR-30010`) requiere esas 214 UC y aporta 10 más, para un total de 224 UC. El plan lo muestra aparte, sin semestre ni bloques semanales.
+
+El núcleo incluye **Cultura y Comunicación** (`ACT-13010`) en 6.º y **Tradición, Cultura y Folklore Local** (`ACT-11010`) en 8.º. Cada actividad complementaria tiene 0 UC y dos bloques teóricos semanales de 45 minutos. Ambas requieren docente y disponibilidad. Octavo semestre suma 33 bloques semanales por sección.
+
+En 7.º y 8.º hay una electiva técnica y otra no técnica de tres horas semanales y tres UC cada una. El PDF no les asigna códigos. El sistema las distingue con las claves internas `SIS-07-ET`, `SIS-07-ENT`, `SIS-08-ET` y `SIS-08-ENT`. Para programarlas, habilita a los docentes correspondientes y confirma su disponibilidad.
+
+Los requisitos se muestran como referencia. Para Teoría de Grafos, el documento imprime `MAT-31213/MAT-21413`, aunque en el listado figuran `MAT-31214` y `MAT-21414`. Se conserva el texto del documento hasta que la coordinación confirme los códigos.
+
 ## Probar la generación
 
-Desde **Usuarios → Nueva cuenta**, crea una cuenta de coordinador para Ingeniería de Sistemas. Entra con esa cuenta y abre **Preparación → Datos de prueba**. Al confirmar, se crea el período **Prueba Sistemas 2026-I** con dos secciones y cinco docentes ficticios. Pulsa **Ir a generar → Generar borrador** y consulta los 50 bloques en **Horarios**. Para volver a trabajar con datos reales, elige el período correspondiente en la barra superior.
+Con una cuenta de superadministrador o de coordinación de Ingeniería de Sistemas, selecciona Ingeniería de Sistemas y abre **Planificación → Validación de datos → Datos de prueba**. Al confirmar, se crea el período **Prueba Sistemas 2026-I** con dos secciones y ocho docentes ficticios. Pulsa **Ir a generar → Generar alternativas**, elige una opción y pulsa **Guardar como borrador**. Consulta los 66 bloques en **Horarios generados**. Para volver a trabajar con datos reales, elige el período correspondiente en la barra superior.
+
+## Sustituir a un docente durante el semestre
+
+En **Administración → Configuración → Sustituciones docentes**, el superadministrador puede activar o desactivar el módulo para todas las carreras. El interruptor está encendido por defecto y se guarda al instante en MySQL. Las sesiones abiertas reflejan el estado del botón al volver a desplegar **Gestión docente**. Al apagarlo se bloquean el registro y la resolución de solicitudes, incluidas las que ya estaban abiertas. Se conservan el historial, las solicitudes pendientes y la vigencia de los cambios aprobados en horarios y reportes.
+
+Selecciona la carrera y el período. Tanto el superadministrador como el coordinador de esa carrera pueden registrar y resolver solicitudes en **Gestión docente → Sustituciones docentes**. Primero debe existir un horario publicado en **Planificación → Horarios generados**.
+
+1. Pulsa **Nueva sustitución**. Escribe la fecha de inicio en formato AAAA-MM-DD y pulsa **Cargar fecha**. Elige **Temporal** para indicar el último día incluido o **Definitiva** para cubrir el resto del período.
+2. Elige al docente saliente y un motivo administrativo. Selecciona las materias y secciones con Ctrl o **Seleccionar todas**. Cada selección incluye todos los bloques de ese docente para esa materia y sección. Para repartir la carga entre varios suplentes, registra una solicitud por reemplazo.
+3. Pulsa **Buscar reemplazos**. El listado indica cuántos bloques podrían mantenerse y la carga libre de los docentes habilitados. Si nadie puede asumir la clase, elige **Pendiente de docente**. Tras la aprobación se reservan las horas y salones. Más adelante podrás elegir **Pendiente de docente** como saliente para cubrir la vacante.
+4. Elige el alcance y pulsa **Vista previa**. El nivel 1 conserva los días, horas y salones. El nivel 2 permite mover las clases seleccionadas. El nivel 3 pide confirmación para ajustar también otras materias de esas secciones. Revisa las columnas **Antes** y **Después**.
+5. Pulsa **Registrar solicitud**. Para aplicarla, selecciónala en el historial y abre **Ver detalle → Aprobar**. También puedes dejarla **En evaluación** o rechazarla. Al aprobar se vuelven a comprobar las asignaciones, la carga, la disponibilidad, los cruces, las restricciones y los espacios.
+
+En **Horarios generados** y **Reportes**, introduce una fecha y pulsa **Consultar**. Verás la distribución semanal vigente en esa fecha. Al terminar una sustitución temporal vuelve a regir la asignación anterior, salvo que haya otro cambio aprobado. Usa **Ver original** para consultar la versión sin sustituciones. Cada solicitud pertenece a una versión. Si publicas otra, los cambios quedan en el historial de la anterior.
 
 ## Preparar un horario
 
-1. El superadministrador crea la cuenta del coordinador y la vincula con Ingeniería de Sistemas. El coordinador entra en **Períodos**, registra el período y lo selecciona en la barra superior.
-2. En **Docentes** registra al personal de su carrera, consigna la aprobación otorgada por Desarrollo Docente y utiliza **Habilitar materia**. Cada alta queda vinculada automáticamente a la carrera seleccionada. Puede gestionar su pensum, semestres y espacios desde **Datos académicos**.
-3. En **Planificación → Secciones y asignaciones** crea las secciones y abre **Materias y docentes → Cargar materias del semestre**. Por defecto cada materia tiene un responsable por sección. Puede permitir docencia compartida en una asignación concreta. **Copiar período** permite reutilizar secciones y asignaciones, y confirmar expresamente la vigencia de la disponibilidad anterior.
-4. En **Disponibilidad docente** marca los bloques que el profesor confirmó para ese período y registra cuántas horas semanales puede dedicar a clases después de sus otras responsabilidades. Si no se especifica otra carga, rige el máximo de su dedicación. El generador solo utiliza bloques marcados como disponibles. En **Restricciones** puede bloquear docentes o espacios.
-5. Abre **Preparación**, revisa las materias por semestre y sección y utiliza **Resolver pendiente**. La revisión comprueba datos de partida. Al generar, el motor verifica si las disponibilidades, cargas, aulas y demás restricciones pueden satisfacerse simultáneamente.
-6. En **Generar** elige las secciones que pueden usar ambos turnos y crea un borrador. En **Horarios → Ajustar bloque** puede corregir día, bloque o aula antes de marcar la versión como revisada y publicarla.
-7. En **Reportes** elige una versión publicada. Puede exportar el listado de toda la carrera o una cuadrícula semanal de una sección o docente en PDF o CSV.
+El superadministrador puede planificar, generar y publicar horarios para cualquier carrera. Si desea delegar la planificación, puede crear una cuenta en **Usuarios → Nueva cuenta** y asignarle el rol de coordinador. Cada coordinador trabaja en su carrera asignada.
 
-En **Horarios → Horas presenciales**, el coordinador selecciona una sección y una materia del borrador. Todos los bloques se muestran en ambos horarios inicialmente. Selecciona uno o varios con Ctrl y pulsa **Solo SICEU** para excluirlos de la entrega o **Presencial** para incluirlos de nuevo. Pulsa **Guardar cambios**. La decisión se guarda por versión y bloque. Un borrador nuevo empieza con todos los bloques presenciales.
+1. Selecciona la carrera y el período en la barra superior. Si el período todavía no existe, regístralo en **Gestión académica → Períodos académicos**.
+2. En **Docentes** registra al personal de su carrera, consigna la aprobación otorgada por Desarrollo Docente y utiliza **Habilitar materia**. Cada alta queda vinculada automáticamente a la carrera seleccionada. El pensum y los semestres están en **Gestión académica**. Para registrar aulas, abre **Infraestructura → Aulas y laboratorios**.
+   - Selecciona una fila antes de pulsar **Editar**, **Eliminar**, **Vincular a carrera** o **Habilitar materia**. Si no has elegido una, aparecerá el aviso «Selecciona un docente». Puedes usar **Nuevo** sin seleccionar una fila.
+   - En **Habilitar materia**, elige **Semestre → Carrera → Materia de la carrera**. El superadministrador puede elegir entre las carreras vinculadas al docente que ofrecen ese semestre. El coordinador solo ve su carrera. Al elegir la materia verás si el docente ya está habilitado. Cambiar de semestre o carrera limpia la selección de materia.
+3. En **Gestión académica → Secciones → Crear secciones** elige semestre y cantidad de grupos nuevos. El sistema usa los primeros números libres del semestre y período, respetando también las secciones inactivas. Para Sistemas (SIS), tres grupos regulares de octavo recibirían los códigos `08S-2630-D1`, `08S-2630-D2` y `08S-2630-D3`. Usa **Editar** para cambiar el estatus o el espacio base.
+   - **Cargar las materias del semestre** viene marcado. Si lo desmarcas, puedes cargarlas después desde **Materias y docentes**. Por defecto cada materia tiene un responsable por sección. Puedes permitir docencia compartida en una asignación concreta.
+   - En **Gestión docente → Asignación de materias** consulta las materias cargadas y los docentes preferidos de cada sección. Selecciona una fila y pulsa **Materias y docentes** para modificar las asignaciones.
+   - **Copiar período** permite reutilizar secciones y asignaciones, y confirmar expresamente la vigencia de la disponibilidad anterior.
+4. En **Gestión docente → Disponibilidad** marca los bloques confirmados. En **Carga académica** selecciona al docente y registra su máximo semanal de horas de clase. Si no se especifica otra carga, rige el máximo de su dedicación. El generador solo utiliza bloques marcados como disponibles. En **Restricciones** puede bloquear docentes o espacios.
+5. Abre **Planificación → Validación de datos**, revisa las materias por semestre y sección y utiliza **Resolver pendiente**. La revisión comprueba datos de partida. Al generar, el motor verifica si las disponibilidades, cargas, aulas y demás restricciones pueden satisfacerse simultáneamente.
+6. En **Planificación → Generar horarios** pulsa **Generar alternativas**, compara los resultados y guarda la opción elegida como borrador. Todas las secciones son diurnas (D) y pueden tener clases de mañana y tarde según la disponibilidad docente. En **Horarios generados → Ajustar bloque** puedes corregir día, bloque o aula antes de marcar la versión como revisada y publicarla.
+7. En **Reportes** selecciona **Por sección**, **Por docente** o **Por aula**. Elige una versión publicada y el destinatario para exportar la cuadrícula semanal en PDF o CSV. Selecciona **Toda la carrera** para exportar el listado completo.
 
-En **Horarios** y **Reportes**, selecciona **SICEU · Completo** para ver todas las horas oficiales o **Presencial · Para entregar** para ver las clases en aula. Los reportes abren en la vista presencial. Los bloques solo SICEU conservan su reserva de aula y su carga docente. La aplicación no se conecta a SICEU ni a nómina.
+En **Horarios generados → Horas presenciales**, selecciona una sección y una materia del borrador. Todos los bloques se muestran en ambos horarios inicialmente. Selecciona uno o varios con Ctrl y pulsa **Solo SICEU** para excluirlos de la entrega o **Presencial** para incluirlos de nuevo. Pulsa **Guardar cambios**. La decisión se guarda por versión y bloque. Un borrador nuevo empieza con todos los bloques presenciales.
 
-El catálogo de espacios incluido en el script único contiene el aula 2-04 con código `017` y el espacio `035` como salón de usos múltiples. En **Espacios** se pueden ajustar el nombre, el tipo, la capacidad y el estatus. Los códigos existentes conservan sus datos y el resultado del script señala las diferencias que requieren revisión.
+En **Horarios generados** y **Reportes**, selecciona **SICEU · Completo** para ver todas las horas oficiales o **Presencial · Para entregar** para ver las clases en aula. Los reportes abren en la vista presencial. Los bloques solo SICEU conservan su reserva de aula y su carga docente. La aplicación no se conecta a SICEU ni a nómina.
+
+El catálogo de espacios incluido en el script único contiene el aula 2-04 con código `017` y el espacio `035` como salón de usos múltiples. En **Aulas y laboratorios** se pueden ajustar el nombre, el tipo, la capacidad y el estatus. Los códigos existentes conservan sus datos y el resultado del script señala las diferencias que requieren revisión.

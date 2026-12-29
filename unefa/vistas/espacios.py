@@ -2,15 +2,18 @@ from unefa.vistas.catalogos import Campo, Catalogo, vista_catalogo
 
 
 ESPACIOS = Catalogo(
-    "Espacios", "espacios", "id_espacio",
-    (Campo("codigo_aula", "Código"), Campo("nombre_ubicacion", "Ubicación"),
+    "Aulas y laboratorios", "espacios", "id_espacio",
+    (Campo("codigo_aula", "Código"), Campo("nombre_ubicacion", "Ubicación (ej. 1-15 o 2-09)"),
      Campo("tipo_espacio", "Tipo (aula, laboratorio, etc.)"),
      Campo("capacidad_normal", "Capacidad normal", "int"),
      Campo("capacidad_actual", "Capacidad actual", "int", opcional=True),
      Campo("id_estatus_espacio", "Estatus", fuente="estatus_espacio")),
-    (("codigo_aula", "Código", 95), ("nombre_ubicacion", "Espacio", 220), ("tipo_espacio", "Tipo", 130),
+    (("codigo_aula", "Código", 80), ("nombre_ubicacion", "Espacio", 180), ("nivel", "Planta", 125),
+     ("tipo_espacio", "Tipo", 120),
      ("capacidad_normal", "Cap. normal", 95), ("capacidad_actual", "Cap. actual", 95), ("estatus", "Estatus", 85)),
-    """SELECT e.*, s.estatus FROM espacios e JOIN estatus_espacios s USING (id_estatus_espacio)
+    """SELECT e.*, s.estatus, CASE e.planta WHEN 1 THEN 'Baja' WHEN 2 THEN 'Alta'
+                                  ELSE 'Sin identificar' END AS nivel
+       FROM espacios e JOIN estatus_espacios s USING (id_estatus_espacio)
        ORDER BY e.codigo_aula""",
     historico="SELECT 1 FROM celdas_horario WHERE id_espacio = %s LIMIT 1",
 )

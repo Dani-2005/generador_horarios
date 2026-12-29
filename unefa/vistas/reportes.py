@@ -10,6 +10,7 @@ from reportlab.lib.styles import getSampleStyleSheet
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
 from unefa.horarios import celdas, versiones
+from unefa.vistas.vigencia import SelectorFecha
 from unefa.vistas.interfaz import AZUL_OSCURO, AZUL_CLARO, informar_error, llenar, opciones, tabla, titulo
 from unefa.vistas.visor_horarios import VISTAS, hora
 from unefa.vistas.planificacion import verificar_migracion
@@ -54,25 +55,38 @@ def exportar_pdf(ruta, version, datos, encabezados=ENCABEZADOS):
     ])
 
 
-def vista_reportes(padre, contexto):
-    titulo(padre, "Reportes", "Exporta el horario publicado en PDF o CSV.")
+def destinatarios_reporte(filas, tipo):
+    opciones = {}
+    for f in filas:
+        if tipo == "sección":
+            opciones[f["codigo_grupo"]] = ("id_seccion", f["id_seccion"])
+        elif tipo == "docente" and f["id_docente"] is not None:
+            opciones[f"{f['docente']} · {f['cedula']}"] = ("id_docente", f["id_docente"])
+        elif tipo == "aula":
+            opciones[f["codigo_aula"]] = ("id_espacio", f["id_espacio"])
+    return {**dict(sorted(opciones.items())), "Toda la carrera": (None, None)}
+
+
+def vista_reportes(padre, contexto, tipo="sección", presencial=True):
+    titulo(padre, f"Reporte por {tipo}", "Exporta una cuadrícula semanal o el listado de toda la carrera en PDF o CSV.")
     if contexto.carrera is None or contexto.periodo is None:
         ttk.Label(padre, text="Selecciona la carrera y el período académico.").pack(anchor="w")
         return
     verificar_migracion()
     barra = ttk.Frame(padre)
     barra.pack(fill="x", pady=(0, 10))
-    selector = ttk.Combobox(barra, state="readonly", width=46)
+    selector = ttk.Combobox(barra, state="readonly", width=36)
     selector.pack(side="left", padx=(0, 8))
     ids = opciones(selector, ((v["id_horario_maestro"], f"#{v['id_horario_maestro']} · {v['descripcion_version']}")
                              for v in versiones(contexto, publicadas=True)))
+    consulta = SelectorFecha(padre, contexto, lambda: cargar())
     filtro = ttk.Frame(padre)
     filtro.pack(fill="x", pady=(0,8))
-    ttk.Label(filtro,text="Horario para").pack(side="left",padx=(0,8))
+    ttk.Label(filtro, text=tipo.capitalize()).pack(side="left", padx=(0, 8))
     destino = ttk.Combobox(filtro, state="readonly", width=39)
     destino.pack(side="left", padx=(0, 8))
     modalidad = ttk.Combobox(filtro, state="readonly", values=VISTAS, width=26)
-    modalidad.current(1)
+    modalidad.current(int(presencial))
     modalidad.pack(side="left")
     destinatarios = {}
     almacen = []
@@ -102,29 +116,28 @@ def vista_reportes(padre, contexto):
 
     def cargar(*_):
         pk = ids.get(selector.get())
-        almacen[:] = celdas(contexto,pk) if pk else []
+        almacen[:] = celdas(contexto, pk, consulta.fecha, consulta.original) if pk else []
         destinatarios.clear()
-        destinatarios["Toda la carrera"] = (None,None)
-        for f in almacen:
-            destinatarios[f"Sección · {f['codigo_grupo']}"] = ("id_seccion",f["id_seccion"])
-            destinatarios[f"Docente · {f['docente']} · {f['cedula']}"] = ("id_docente",f["id_docente"])
+        destinatarios.update(destinatarios_reporte(almacen, tipo))
         destino.configure(values=list(destinatarios))
-        destino.current(0)
+        if destino.get() not in destinatarios:
+            destino.current(0)
         filtrar()
 
     def descargar(formato):
         nombre = "SICEU" if modalidad.current() == 0 else "Presencial"
+        campo, pk = destinatarios[destino.get()]
+        grupo = f"{tipo}_{pk}" if campo else "carrera"
         ruta = filedialog.asksaveasfilename(parent=padre, defaultextension=f".{formato}",
-                                            initialfile=f"{nombre}_{ids[selector.get()]}.{formato}",
+                                            initialfile=f"{nombre}_{ids[selector.get()]}_{grupo}_{consulta.etiqueta}.{formato}",
                                             filetypes=[(formato.upper(), f"*.{formato}")])
         if not ruta:
             return
         try:
-            campo, _ = destinatarios[destino.get()]
             filas = cuadricula(visibles) if campo else datos
             columnas = ("Bloque", *DIAS) if campo else ENCABEZADOS
             if formato == "pdf":
-                exportar_pdf(ruta, f"{modalidad.get()} · {selector.get()} · {destino.get()}", filas, columnas)
+                exportar_pdf(ruta, f"{modalidad.get()} · {selector.get()} · {destino.get()} · {consulta.etiqueta}", filas, columnas)
             else:
                 with open(ruta, "w", encoding="utf-8-sig", newline="") as archivo:
                     escritor = csv.writer(archivo, delimiter=";")

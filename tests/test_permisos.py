@@ -1,0 +1,64 @@
+import unittest
+from unittest.mock import patch
+
+from unefa.conexion import Contexto, Usuario
+from unefa.horarios import avanzar_estado
+from unefa.secciones import crear_secciones
+from unefa.vistas.docentes import guardar_habilitacion
+from unefa.vistas.planificacion import copiar_planificacion
+
+
+class PermisosTest(unittest.TestCase):
+    admin = Usuario(1, "admin", "Superadministrador", None)
+    coordinador = Usuario(2, "coord", "Coordinador", 1)
+
+    def test_carrera_asignada(self):
+        Contexto(self.coordinador, 1, 7).validar_planificacion()
+        with self.assertRaises(ValueError):
+            Contexto(self.coordinador, 2, 7)
+        for carrera in (1, 2):
+            Contexto(self.admin, carrera, 7).validar_planificacion()
+
+    @patch("unefa.vistas.docentes.transaccion")
+    def test_coordinador_no_habilita_en_otra_carrera(self, transaccion):
+        for habilitar in (True, False):
+            with self.assertRaisesRegex(ValueError, "tu carrera"):
+                guardar_habilitacion(Contexto(self.coordinador, 1, 7), 12, 8, 2, 45, habilitar)
+        transaccion.assert_not_called()
+
+    @patch("unefa.vistas.docentes.transaccion")
+    def test_revalida_vinculo_y_semestre_antes_de_habilitar(self, transaccion):
+        cursor = transaccion.return_value.__enter__.return_value
+        cursor.fetchone.return_value = None
+        with self.assertRaisesRegex(ValueError, "semestre"):
+            guardar_habilitacion(Contexto(self.admin, 1, None), 12, 8, 2, 45, True)
+        self.assertEqual(cursor.execute.call_count, 1)
+        self.assertEqual(cursor.execute.call_args.args[1], (12, 2, 8, 45))
+
+    @patch("unefa.vistas.docentes.transaccion")
+    def test_no_quita_habilitacion_en_uso(self, transaccion):
+        cursor = transaccion.return_value.__enter__.return_value
+        cursor.fetchone.side_effect = [{"existe": 1}, {"en_uso": 1}]
+        with self.assertRaisesRegex(ValueError, "en uso"):
+            guardar_habilitacion(Contexto(self.coordinador, 1, None), 12, 6, 1, 45, False)
+        self.assertEqual(cursor.execute.call_count, 2)
+
+    def test_admin_necesita_seleccion_para_escribir(self):
+        for ctx in (Contexto(self.admin, None, 7), Contexto(self.admin, 1, None)):
+            with self.assertRaisesRegex(ValueError, "Selecciona"):
+                crear_secciones(ctx, 3, [("03S-2630-D1", "D1")], True)
+            with self.assertRaisesRegex(ValueError, "Selecciona"):
+                copiar_planificacion(ctx, 2)
+            with self.assertRaisesRegex(ValueError, "Selecciona"):
+                avanzar_estado(ctx, 4)
+
+    @patch("unefa.secciones.transaccion")
+    def test_admin_crea_en_la_carrera_y_periodo_seleccionados(self, transaccion):
+        cursor = transaccion.return_value.__enter__.return_value
+        cursor.fetchone.return_value = dict(numero_semestre=3, codigo_carrera="SIS",
+                                           id_turno=1, id_estatus_seccion=1)
+        cursor.fetchall.return_value = []
+        crear_secciones(Contexto(self.admin, 2, 7), 13, [("03S-2630-D1", "D1")], False)
+        consultas = cursor.execute.call_args_list
+        self.assertEqual(consultas[0].args[1], (13, 2))
+        self.assertEqual(consultas[-1].args[1], ("03S-2630-D1", "D1", 13, 7, 1, 1))

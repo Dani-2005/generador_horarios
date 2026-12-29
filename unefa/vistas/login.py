@@ -1,14 +1,15 @@
 """Pantalla de acceso al sistema de horarios UNEFA."""
 
 import tkinter as tk
-from tkinter import ttk
+from tkinter import messagebox, ttk
 
 from mysql.connector import Error
 
+from unefa import credenciales
 from unefa.conexion import autenticar
 from unefa.vistas.interfaz import (AZUL_CLARO, AZUL_OSCURO, AZUL_REY, BLANCO, BORDE, DORADO, FUENTE,
-                      LEMA, SECUNDARIO, TEXTO, animar_entrada, configurar_tema, escudo, fondo_institucional, informar_error)
-from unefa.vistas.password_recovery import abrir_recuperacion
+                      LEMA, SECUNDARIO, TEXTO, animar_entrada, configurar_tema, escudo, fondo_institucional,
+                      informar_error, interruptor)
 
 
 def vista_login(root, abrir):
@@ -49,21 +50,76 @@ def vista_login(root, abrir):
     tarjeta = ttk.Frame(borde, style="Card.TFrame", padding=(4, 18))
     tarjeta.pack(fill="both", expand=True)
     tk.Label(tarjeta, text="Iniciar sesión", bg=BLANCO, fg=TEXTO, font=(FUENTE, 26, "bold")).pack(anchor="w")
-    tk.Label(tarjeta, text="Usa tu cuenta de planificación", bg=BLANCO, fg=SECUNDARIO,
-             font=(FUENTE, 10)).pack(anchor="w", pady=(4, 20))
     ttk.Label(tarjeta, text="Usuario", style="Card.TLabel").pack(anchor="w")
-    cuenta = ttk.Entry(tarjeta)
+    nombre_cuenta = tk.StringVar()
+    cuenta = ttk.Entry(tarjeta, textvariable=nombre_cuenta)
     cuenta.pack(fill="x", pady=(5, 12))
     ttk.Label(tarjeta, text="Contraseña", style="Card.TLabel").pack(anchor="w")
-    clave = ttk.Entry(tarjeta, show="•")
+    entrada = ttk.Frame(tarjeta, style="Card.TFrame")
+    entrada.pack(fill="x")
+    clave = ttk.Entry(entrada, show="•")
     clave.pack(fill="x", pady=(5, 4))
     mostrar = tk.BooleanVar(value=False)
-    ttk.Checkbutton(tarjeta, text="Mostrar contraseña", variable=mostrar, style="Login.TCheckbutton",
+    ttk.Checkbutton(entrada, text="Mostrar contraseña", variable=mostrar, style="Login.TCheckbutton",
                     command=lambda: clave.configure(show="" if mostrar.get() else "•")).pack(anchor="w")
-    mensaje = ttk.Label(tarjeta, text="", style="Card.TLabel", foreground="#9C2342", wraplength=285)
+    guardada = ttk.Frame(tarjeta, style="Card.TFrame")
+    ttk.Label(guardada, text="Guardada en Windows", style="Card.TLabel").pack(side="left")
+    mensaje = ttk.Label(tarjeta, text="", style="Card.TLabel", foreground="#9C2342", wraplength=348)
+    disponible = True
+    try:
+        almacenada = credenciales.leer()
+    except (OSError, UnicodeError):
+        almacenada = None
+        disponible = False
+        mensaje.configure(text="No se pudo acceder a las credenciales de Windows. Puedes entrar manualmente.")
+    usuario_guardado = almacenada[0] if almacenada else None
+    clave_guardada = almacenada[1] if almacenada else None
+    recordar = tk.BooleanVar(master=tarjeta, value=bool(usuario_guardado))
+    control_recordar = interruptor(tarjeta, recordar, textos="Recordar mis credenciales en esta PC", fondo=BLANCO)
+    control_recordar.pack(anchor="w", pady=(4, 0))
+    if not disponible:
+        control_recordar.configure(state="disabled", cursor="arrow")
+    ttk.Label(tarjeta, text="Actívalo solo si tu sesión de Windows es personal.", style="Card.TLabel",
+              foreground=SECUNDARIO, wraplength=348).pack(anchor="w", pady=(2, 0))
+
+    def escribir_clave():
+        nonlocal clave_guardada
+        clave_guardada = None
+        guardada.pack_forget()
+        entrada.pack(fill="x", before=control_recordar)
+        mostrar.set(False)
+        clave.configure(show="•")
+        clave.delete(0, "end")
+
+    def cambiar_clave():
+        escribir_clave()
+        clave.focus_set()
+
+    def cambiar_usuario(*_):
+        if usuario_guardado and nombre_cuenta.get() != usuario_guardado:
+            if clave_guardada is not None:
+                escribir_clave()
+            recordar.set(False)
+
+    def olvidar():
+        nonlocal usuario_guardado
+        try:
+            credenciales.olvidar()
+        except OSError:
+            mensaje.configure(text="Windows no pudo eliminar la cuenta guardada. Inténtalo de nuevo.")
+            return
+        usuario_guardado = None
+        escribir_clave()
+        nombre_cuenta.set("")
+        recordar.set(False)
+        eliminar.pack_forget()
+        mensaje.configure(text="Se eliminaron las credenciales guardadas en esta PC.")
+        cuenta.focus_set()
 
     def ingresar(_=None):
-        nombre_usuario, contrasena = cuenta.get().strip(), clave.get()
+        nonlocal clave_guardada
+        nombre_usuario = cuenta.get().strip()
+        contrasena = clave_guardada if clave_guardada is not None else clave.get()
         if not nombre_usuario or not contrasena:
             mensaje.config(text="Completa tu usuario y contraseña.")
             (cuenta if not nombre_usuario else clave).focus_set()
@@ -74,19 +130,37 @@ def vista_login(root, abrir):
             informar_error(root, error)
             return
         if usuario:
+            try:
+                if recordar.get() and clave_guardada is None:
+                    credenciales.guardar(usuario.nombre, contrasena)
+                elif not recordar.get() and usuario_guardado == usuario.nombre:
+                    credenciales.olvidar()
+            except OSError:
+                messagebox.showwarning("Credenciales", "Windows no pudo actualizar las credenciales guardadas. "
+                                       "El inicio de sesión continuará.", parent=root)
+            clave_guardada = None
             abrir(root, usuario)
         else:
-            clave.delete(0, "end")
-            clave.focus_set()
+            cambiar_clave()
             mensaje.config(text="Usuario o contraseña incorrectos, o cuenta inactiva.")
 
-    ttk.Button(tarjeta, text="Entrar", style="Primary.TButton", command=ingresar).pack(fill="x", pady=(14, 8))
-    ttk.Button(tarjeta, text="Ayuda de acceso", style="Link.TButton",
-               command=lambda: abrir_recuperacion(root)).pack(anchor="w")
+    ttk.Button(guardada, text="Escribir otra", style="Link.TButton", command=cambiar_clave).pack(side="right")
+    entrar = ttk.Button(tarjeta, text="Entrar", style="Primary.TButton", command=ingresar)
+    entrar.pack(fill="x", pady=(14, 8))
+    eliminar = ttk.Button(tarjeta, text="Olvidar cuenta", style="Link.TButton", command=olvidar)
     mensaje.pack(anchor="w", pady=(2, 0))
-    cuenta.bind("<Return>", lambda _: clave.focus_set())
+    cuenta.bind("<Return>", lambda _: ingresar() if clave_guardada is not None else clave.focus_set())
     clave.bind("<Return>", ingresar)
-    cuenta.focus_set()
+    entrar.bind("<Return>", ingresar)
+    if usuario_guardado:
+        nombre_cuenta.set(usuario_guardado)
+        entrada.pack_forget()
+        guardada.pack(fill="x", before=control_recordar, pady=(5, 8))
+        eliminar.pack(anchor="e", before=mensaje)
+        entrar.focus_set()
+    else:
+        cuenta.focus_set()
+    nombre_cuenta.trace_add("write", cambiar_usuario)
 
 
 if __name__ == "__main__":

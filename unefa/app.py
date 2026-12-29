@@ -10,20 +10,25 @@ from mysql.connector import Error
 import bcrypt
 
 from unefa.vistas.catalogos import CARRERAS, PERIODOS, pares, vista_catalogo
-from unefa.vistas.secciones import vista_semestres
+from unefa.vistas.secciones import vista_semestres, vista_secciones, vista_asignaciones
+from unefa.vistas.configuracion import preferencias, vista_configuracion
+from unefa.vistas.disponibilidad import vista_disponibilidad, vista_carga
+from unefa.vistas.menu import crear_menu
+from unefa.vistas.restricciones import vista_restricciones
 from unefa.vistas.preparacion import vista_preparacion
 from unefa.datos_prueba import cargar_prueba
-from unefa.conexion import Contexto, consultar, crear_usuario
+from unefa.conexion import Contexto, cerrar_lectura, consultar, crear_usuario
 from unefa.vistas.dashboard import vista_dashboard
 from unefa.vistas.docentes import vista_docentes
 from unefa.vistas.espacios import vista_espacios
 from unefa.vistas.generar_horario import vista_generar_horario
 from unefa.vistas.interfaz import (AZUL_CLARO, AZUL_OSCURO, AZUL_REY, BLANCO, BORDE, FUENTE, SECUNDARIO,
-                      TEXTO, animar_entrada, escudo, icono, informar_error, opciones)
+                      TEXTO, animar_entrada, escudo, informar_error, opciones)
 from unefa.vistas.login import vista_login
 from unefa.vistas.materias import vista_materias
 from unefa.pensum_sistemas import cargar_pensum_sistemas
-from unefa.vistas.planificacion import vista_planificacion
+from unefa.vistas.planificacion import verificar_migracion
+from unefa.vistas.sustituciones import vista_sustituciones
 from unefa.vistas.reportes import vista_reportes
 from unefa.vistas.usuarios import vista_usuarios
 from unefa.vistas.visor_horarios import vista_visor_horarios
@@ -34,7 +39,7 @@ def mostrar_aplicacion(root, usuario):
         widget.destroy()
     base = ttk.Frame(root)
     base.pack(fill="both", expand=True)
-    lateral = tk.Frame(base, bg=AZUL_OSCURO, width=224)
+    lateral = tk.Frame(base, bg=AZUL_OSCURO, width=248)
     lateral.pack(side="left", fill="y")
     lateral.pack_propagate(False)
     principal = ttk.Frame(base)
@@ -77,33 +82,44 @@ def mostrar_aplicacion(root, usuario):
     area = ttk.Frame(principal)
     area.pack(fill="both", expand=True)
 
+    ajustes = preferencias(usuario)
+    activa = "Panel principal"
+
+    def navegar(nombre):
+        abrir(nombre, actualizar=True)
+
     vistas = {
-        "Resumen": lambda p, c: vista_dashboard(p, c, lambda n: abrir(n, actualizar=True)),
-        "Docentes": vista_docentes, "Espacios": vista_espacios,
-        "Pensum": lambda p, c: vista_materias(p, c, lambda: abrir("Pensum", actualizar=True)),
-        "Planificación": vista_planificacion,
+        "Panel principal": lambda p, c: vista_dashboard(p, c, navegar),
+        "Períodos académicos": lambda p, c: vista_catalogo(p, c, PERIODOS),
         "Semestres": vista_semestres,
-        "Períodos": lambda p, c: vista_catalogo(p, c, PERIODOS),
+        "Pensum": lambda p, c: vista_materias(p, c, lambda: navegar("Pensum")),
+        "Secciones": vista_secciones,
+        "Docentes": lambda p, c: vista_docentes(p, c, ajustes=ajustes),
+        "Asignación de materias": vista_asignaciones,
+        "Disponibilidad": vista_disponibilidad,
+        "Carga académica": vista_carga,
+        "Sustituciones docentes": vista_sustituciones,
+        "Aulas y laboratorios": vista_espacios,
+        "Restricciones": vista_restricciones,
+        "Validación de datos": lambda p, c: vista_preparacion(p, c, navegar, probar),
+        "Generar horarios": lambda p, c: vista_generar_horario(p, c, navegar),
+        "Horarios generados": vista_visor_horarios,
     }
-    if not usuario.administrador:
-        vistas["Preparación"] = lambda p, c: vista_preparacion(p, c, lambda n: abrir(n, actualizar=True), probar)
-        vistas["Disponibilidad"] = lambda p, c: vista_planificacion(p, c, inicial="Disponibilidad docente")
-        vistas["Generar"] = vista_generar_horario
-    vistas.update({"Horarios": vista_visor_horarios, "Reportes": vista_reportes})
+    for tipo in ("sección", "docente", "aula"):
+        vistas[f"Por {tipo}"] = lambda p, c, t=tipo: vista_reportes(p, c, t, ajustes["presencial"])
     if usuario.administrador:
         vistas.update({
             "Carreras": lambda p, c: vista_catalogo(p, c, CARRERAS),
             "Usuarios": vista_usuarios,
+            "Configuración": lambda p, c: vista_configuracion(p, c, ajustes),
         })
-    botones = {}
-    activa = "Resumen"
     carreras = {}
     periodos = {}
 
     def probar(contexto):
         periodo = cargar_prueba(contexto)
         recargar_selectores(periodo)
-        abrir("Preparación")
+        abrir("Validación de datos")
 
     def recargar_selectores(periodo=None):
         seleccion_carrera = carreras.get(cb_carrera.get(), usuario.carrera)
@@ -131,78 +147,33 @@ def mostrar_aplicacion(root, usuario):
             widget.destroy()
         contenido = ttk.Frame(area, padding=(22, 18))
         contenido.place(relwidth=1, relheight=1)
-        for etiqueta, boton in botones.items():
-            elegido = nombre == etiqueta
-            boton.configure(bg=AZUL_REY if elegido else AZUL_OSCURO, fg=BLANCO if elegido else AZUL_CLARO)
+        seleccionar(nombre)
         try:
             if actualizar:
                 recargar_selectores()
             contexto = Contexto(usuario, carreras.get(cb_carrera.get()), periodos.get(cb_periodo.get()))
+            if nombre in ("Secciones", "Asignación de materias", "Disponibilidad", "Carga académica",
+                          "Restricciones", "Validación de datos", "Sustituciones docentes") and contexto.periodo is not None:
+                verificar_migracion()
             vistas[nombre](contenido, contexto)
-            if cambio:
+            if cambio and ajustes["animaciones"]:
                 animar_entrada(contenido)
         except (Error, ValueError) as error:
             informar_error(contenido, error)
 
-    grupos = (
-        ("PLANIFICACIÓN", {"Resumen": "\ue80f", "Preparación": "\ue8a5", "Planificación": "\ue902", "Generar": "\ue945",
-                          "Horarios": "\ue787", "Reportes": "\ue8a5"}),
-        ("DATOS ACADÉMICOS", {"Docentes": "\ue77b", "Pensum": "\ue8f1", "Semestres": "\ue8f1", "Espacios": "\ue707"}),
-        ("ADMINISTRACIÓN", {"Carreras": "\ue7be", "Períodos": "\ue787", "Usuarios": "\ue77b"}),
-    )
     pie = tk.Frame(lateral, bg=AZUL_OSCURO, pady=9)
     pie.pack(side="bottom", fill="x", padx=12)
     tk.Frame(pie, bg="#263A68", height=1).pack(fill="x", pady=(0, 5))
-    tk.Button(pie, text="Cerrar sesión", command=lambda: vista_login(root, mostrar_aplicacion),
+    def cerrar_sesion():
+        cerrar_lectura()
+        vista_login(root, mostrar_aplicacion)
+
+    tk.Button(pie, text="Cerrar sesión", command=cerrar_sesion,
               bg=AZUL_OSCURO, fg=AZUL_CLARO, activebackground="#1C3163", activeforeground=BLANCO,
               font=(FUENTE, 10), relief="flat", anchor="w", padx=12, pady=5, bd=0,
               cursor="hand2", highlightthickness=1, highlightbackground=AZUL_OSCURO,
               highlightcolor=AZUL_CLARO).pack(fill="x")
-    lista = tk.Canvas(lateral, bg=AZUL_OSCURO, highlightthickness=0, width=210)
-    scroll = ttk.Scrollbar(lateral, orient="vertical", command=lista.yview)
-    lista.pack(side="left", fill="both", expand=True)
-    menu = tk.Frame(lista, bg=AZUL_OSCURO)
-    ventana_menu = lista.create_window(0, 0, anchor="nw", window=menu)
-
-    def ajustar_menu(_):
-        lista.itemconfigure(ventana_menu, width=lista.winfo_width())
-        lista.configure(scrollregion=lista.bbox("all"))
-        if menu.winfo_reqheight() > lista.winfo_height():
-            scroll.pack(side="right", fill="y")
-        else:
-            scroll.pack_forget()
-            lista.yview_moveto(0)
-
-    lista.configure(yscrollcommand=scroll.set)
-    lista.bind("<Configure>", ajustar_menu)
-    menu.bind("<Configure>", ajustar_menu)
-    for seccion, entradas in grupos:
-        disponibles = [(nombre, glifo) for nombre, glifo in entradas.items() if nombre in vistas]
-        if not disponibles:
-            continue
-        tk.Label(menu, text=seccion, bg=AZUL_OSCURO, fg="#AFBFE1",
-                 font=(FUENTE, 8, "bold")).pack(anchor="w", padx=20, pady=(7, 3))
-        for nombre, glifo in disponibles:
-            boton = tk.Button(menu, text=nombre, command=lambda n=nombre: abrir(n, actualizar=True),
-                              bg=AZUL_OSCURO, fg=AZUL_CLARO, activebackground="#1C3163", activeforeground=BLANCO,
-                              font=(FUENTE, 10), relief="flat", anchor="w", padx=10, pady=4, bd=0,
-                              cursor="hand2", highlightthickness=1, highlightbackground=AZUL_OSCURO,
-                              highlightcolor=AZUL_CLARO, compound="left")
-            boton.icono = icono(boton, glifo, AZUL_CLARO)
-            if boton.icono:
-                boton.config(image=boton.icono, text=f"  {nombre}")
-            boton.pack(fill="x", padx=10, pady=1)
-            boton.bind("<Enter>", lambda e, n=nombre: e.widget.configure(
-                bg=AZUL_REY if n == activa else "#1C3163"))
-            boton.bind("<Leave>", lambda e, n=nombre: e.widget.configure(
-                bg=AZUL_REY if n == activa else AZUL_OSCURO))
-            botones[nombre] = boton
-    def desplazar_menu(evento):
-        if menu.winfo_reqheight() > lista.winfo_height():
-            lista.yview_scroll(-1 if evento.delta > 0 else 1, "units")
-
-    for control in (lista, menu, *menu.winfo_children()):
-        control.bind("<MouseWheel>", desplazar_menu)
+    seleccionar = crear_menu(lateral, vistas, navegar, ajustes)
     cb_carrera.bind("<<ComboboxSelected>>", lambda _: abrir(activa))
     cb_periodo.bind("<<ComboboxSelected>>", lambda _: abrir(activa))
     abrir(activa, actualizar=True)
@@ -274,7 +245,10 @@ def main():
     root.geometry("1220x760")
     root.minsize(1010, 660)
     vista_login(root, mostrar_aplicacion)
-    root.mainloop()
+    try:
+        root.mainloop()
+    finally:
+        cerrar_lectura()
 
 
 if __name__ == "__main__":

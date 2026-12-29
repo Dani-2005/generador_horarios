@@ -6,22 +6,23 @@ from tkinter import messagebox, ttk
 from mysql.connector import Error
 
 from unefa.vistas.catalogos import pares
-from unefa.conexion import consultar, escribir
+from unefa.conexion import escribir
 from unefa.vistas.disponibilidad import docentes_carrera
-from unefa.vistas.interfaz import dialogo, informar_error, llenar, opciones, tabla
+from unefa.vistas.interfaz import avisar_seleccion, dialogo, informar_error, llenar, opciones, tabla, titulo
 
 
-def listar_restricciones(contexto):
-    return consultar(
+def listar_restricciones(contexto, cursor=None):
+    from unefa.vigencias import filas
+    return filas(cursor,
         """SELECT * FROM restricciones_manuales
            WHERE (id_carrera = %s OR id_carrera IS NULL) AND (id_periodo = %s OR id_periodo IS NULL)
            ORDER BY id_restriccion""", (contexto.carrera, contexto.periodo),
     )
 
 
-def reglas_modelo(contexto):
+def reglas_modelo(contexto, cursor=None):
     reglas = []
-    for fila in listar_restricciones(contexto):
+    for fila in listar_restricciones(contexto, cursor):
         try:
             contenido = json.loads(fila["descripcion"])
         except (ValueError, TypeError):
@@ -36,9 +37,7 @@ def reglas_modelo(contexto):
 
 
 def vista_restricciones(padre, contexto):
-    ttk.Label(padre, text="Configura bloqueos y preferencias para docentes o espacios en este período.").pack(
-        anchor="w", pady=(0, 10),
-    )
+    titulo(padre, "Restricciones", "Configura bloqueos y preferencias para docentes o espacios en este período.")
     if contexto.carrera is None or contexto.periodo is None:
         ttk.Label(padre, text="Selecciona una carrera y un período.").pack(anchor="w")
         return
@@ -48,7 +47,8 @@ def vista_restricciones(padre, contexto):
     aulas = pares("SELECT id_espacio, CONCAT(codigo_aula, ' · ', nombre_ubicacion) FROM espacios ORDER BY codigo_aula")
     dias = pares("SELECT id_dia, nombre_dia FROM dias_semana ORDER BY id_dia")
     bloques = pares(
-        """SELECT b.id_bloque, CONCAT(t.nombre_turno, ' · ', TIME_FORMAT(b.hora_inicio, '%H:%i'))
+        """SELECT b.id_bloque, CONCAT(CASE t.nombre_turno WHEN 'Diurno' THEN 'Mañana'
+                      WHEN 'Vespertino' THEN 'Tarde' ELSE t.nombre_turno END, ' · ', TIME_FORMAT(b.hora_inicio, '%H:%i'))
            FROM bloques_horas b JOIN turnos_academicos t USING (id_turno) ORDER BY b.hora_inicio""",
     )
     marco, vista = tabla(padre, (("tipo", "Tipo", 84), ("alcance", "Alcance", 105), ("recurso", "Recurso", 205),
@@ -118,6 +118,7 @@ def vista_restricciones(padre, contexto):
     def eliminar():
         seleccion = vista.selection()
         if not seleccion:
+            avisar_seleccion(vista, "una restricción")
             return
         pk = int(seleccion[0])
         if filas[pk]["id_carrera"] != contexto.carrera or filas[pk]["id_periodo"] != contexto.periodo:
@@ -132,7 +133,6 @@ def vista_restricciones(padre, contexto):
             except Error as error:
                 informar_error(padre, error)
 
-    if not contexto.usuario.administrador:
-        ttk.Button(barra, text="Nuevo bloqueo", style="Primary.TButton", command=nuevo).pack(side="left", padx=(0, 8))
-        ttk.Button(barra, text="Eliminar", command=eliminar).pack(side="left")
+    ttk.Button(barra, text="Nuevo bloqueo", style="Primary.TButton", command=nuevo).pack(side="left", padx=(0, 8))
+    ttk.Button(barra, text="Eliminar", command=eliminar).pack(side="left")
     cargar()

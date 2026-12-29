@@ -4,3 +4,4 @@ historico/
 docs/Manual_UNEFA_Sistemas.*
 .env
 .venv/
+.preferencias/

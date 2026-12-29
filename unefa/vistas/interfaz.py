@@ -7,7 +7,7 @@ from time import monotonic
 from tkinter import messagebox, ttk
 
 from mysql.connector import Error
-from PIL import Image, ImageDraw, ImageFont, ImageTk
+from PIL import Image, ImageColor, ImageDraw, ImageFont, ImageTk
 
 AZUL_OSCURO = "#0B1940"
 AZUL_REY = "#234CCC"
@@ -43,6 +43,74 @@ def icono(padre, glifo, color):
     ImageDraw.Draw(imagen).text(centro, glifo, font=fuente, fill=color)
     imagen = imagen.resize((22, 22), Image.Resampling.LANCZOS)
     return ImageTk.PhotoImage(imagen, master=padre)
+
+
+def imagen_interruptor(posicion):
+    """Dibuja el recorrido desde el extremo gris (0) hasta el azul (1)."""
+    imagen = Image.new("RGBA", (144, 78))
+    dibujo = ImageDraw.Draw(imagen)
+    canales = zip(ImageColor.getrgb(SECUNDARIO), ImageColor.getrgb(AZUL_REY))
+    color = tuple(round(a + (b - a) * posicion) for a, b in canales)
+    dibujo.rounded_rectangle((0, 0, 143, 77), radius=39, fill=color)
+    x = 9 + round(66 * posicion)
+    dibujo.ellipse((x, 9, x + 59, 68), fill=BLANCO)
+    return imagen.resize((48, 26), Image.Resampling.LANCZOS)
+
+
+def interruptor(padre, variable, *, textos=("No", "Sí"), fondo=FONDO, comando=None, ajustes=None):
+    if isinstance(textos, str):
+        textos = (textos, textos)
+    posicion = float(variable.get())
+    pendiente = None
+    imagen = ImageTk.PhotoImage(imagen_interruptor(posicion), master=padre)
+
+    def cancelar(evento=None):
+        nonlocal pendiente
+        if pendiente is not None:
+            control.after_cancel(pendiente)
+            pendiente = None
+
+    def cambiar(*_):
+        nonlocal posicion, pendiente
+        cancelar()
+        destino = float(variable.get())
+        control.configure(text=" " + textos[variable.get()])
+        if posicion == destino or (ajustes is not None and not ajustes["animaciones"]):
+            posicion = destino
+            imagen.paste(imagen_interruptor(posicion))
+            return
+
+        origen = posicion
+        duracion = .20 * abs(destino - origen)
+        inicio = monotonic()
+
+        def avanzar():
+            nonlocal posicion, pendiente
+            t = min(1.0, (monotonic() - inicio) / duracion)
+            progreso = t * t * (3 - 2 * t)
+            posicion = origen + (destino - origen) * progreso
+            imagen.paste(imagen_interruptor(posicion))
+            pendiente = control.after(15, avanzar) if t < 1 else None
+
+        pendiente = control.after(15, avanzar)
+
+    control = tk.Checkbutton(padre, variable=variable, indicatoron=False, compound="left",
+                             command=comando, bg=fondo, activebackground=fondo, selectcolor=fondo,
+                             fg=TEXTO, font=(FUENTE, 10, "bold"), relief="flat", offrelief="flat",
+                             bd=0, cursor="hand2", highlightbackground=fondo, highlightcolor=AZUL_REY,
+                             takefocus=True, anchor="w", image=imagen, text=" " + textos[variable.get()])
+    # Reserva el texto más ancho para que el interruptor no salte al cambiar la etiqueta.
+    ancho = max(control.tk.call("font", "measure", control.cget("font"), " " + texto) for texto in textos)
+    control.configure(width=imagen.width() + ancho + 4)
+    # También se actualiza si el formulario cambia el valor sin pulsar el botón.
+    enlace = variable.trace_add("write", cambiar)
+
+    def limpiar(_):
+        cancelar()
+        variable.trace_remove("write", enlace)
+
+    control.bind("<Destroy>", limpiar, add="+")
+    return control
 
 
 def fondo_institucional(padre, altura):
@@ -192,16 +260,86 @@ def opciones(widget, pares, valor=None, vacio=None):
     return mapa
 
 
+def _posicion_centrada(origen, tamano, area):
+    """Centra el diálogo y conserva su esquina superior dentro del área útil."""
+    x1, y1, x2, y2 = origen
+    ancho, alto = tamano
+    izquierda, arriba, derecha, abajo = area
+    x = max(izquierda, min((x1 + x2 - ancho) // 2, derecha - ancho))
+    y = max(arriba, min((y1 + y2 - alto) // 2, abajo - alto))
+    return x, y
+
+
+def _posicion_windows(ventana, origen):
+    """Usa los marcos completos y el monitor de la ventana que abrió el diálogo."""
+    import ctypes as ct
+    from ctypes import wintypes as wt
+
+    class InfoMonitor(ct.Structure):
+        _fields_ = [("tamano", wt.DWORD), ("monitor", wt.RECT), ("trabajo", wt.RECT), ("flags", wt.DWORD)]
+
+    usuario = ct.WinDLL("user32")
+    principal = wt.HWND(int(origen.frame(), 0))
+    modal = wt.HWND(int(ventana.frame(), 0))
+    usuario.MonitorFromWindow.restype = wt.HANDLE
+    monitor = usuario.MonitorFromWindow(principal, 2)  # MONITOR_DEFAULTTONEAREST
+    info = InfoMonitor()
+    info.tamano = ct.sizeof(info)
+    padre, hija = wt.RECT(), wt.RECT()
+    if not (monitor and usuario.GetMonitorInfoW(wt.HANDLE(monitor), ct.byref(info))
+            and usuario.GetWindowRect(principal, ct.byref(padre))
+            and usuario.GetWindowRect(modal, ct.byref(hija))
+            and hija.right - hija.left > 1 and hija.bottom - hija.top > 1):
+        return None
+    area = info.trabajo
+    return _posicion_centrada(
+        (padre.left, padre.top, padre.right, padre.bottom),
+        (hija.right - hija.left, hija.bottom - hija.top),
+        (area.left, area.top, area.right, area.bottom),
+    )
+
+
 def dialogo(padre, nombre):
+    origen = padre.winfo_toplevel()
     ventana = tk.Toplevel(padre)
+    ventana.withdraw()
     ventana.title(nombre)
-    ventana.transient(padre.winfo_toplevel())
+    ventana.transient(origen)
     ventana.configure(bg=FONDO)
-    ventana.grab_set()
     tk.Frame(ventana, height=3, bg=AZUL_REY).pack(fill="x")
     cuerpo = ttk.Frame(ventana, padding=20)
     cuerpo.pack(fill="both", expand=True)
+
+    def mostrar():
+        nonlocal pendiente
+        pendiente = None
+        ventana.update_idletasks()
+        if not ventana.winfo_exists():
+            return
+        posicion = _posicion_windows(ventana, origen) if os.name == "nt" and origen.winfo_ismapped() else None
+        if posicion is None:
+            ventana.tk.call("tk::PlaceWindow", ventana, "widget", origen)
+        else:
+            x, y = posicion
+            # Un monitor a la izquierda del principal puede tener coordenadas negativas.
+            ventana.geometry(f"+{x}+{y}")
+            ventana.deiconify()
+        ventana.grab_set()
+
+    def cancelar(evento):
+        if evento.widget == ventana and pendiente is not None:
+            ventana.after_cancel(pendiente)
+
+    # En Windows un callback de after_idle aún puede recibir un marco de 1 × 1.
+    # El siguiente turno permite que update_idletasks complete el diseño oculto.
+    pendiente = ventana.after(0, mostrar)
+    ventana.bind("<Destroy>", cancelar, add="+")
     return ventana, cuerpo
+
+
+def avisar_seleccion(control, elemento):
+    messagebox.showwarning("Selección necesaria", f"Selecciona {elemento}.", parent=control.winfo_toplevel())
+    control.focus_set()
 
 
 def informar_error(padre, error):

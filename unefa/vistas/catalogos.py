@@ -8,7 +8,7 @@ from tkinter import messagebox, ttk
 from mysql.connector import Error
 
 from unefa.conexion import consultar, escribir, transaccion
-from unefa.vistas.interfaz import dialogo, informar_error, llenar, opciones, tabla, titulo
+from unefa.vistas.interfaz import avisar_seleccion, dialogo, informar_error, interruptor, llenar, opciones, tabla, titulo
 from unefa.vistas.planificacion import seccion_del_periodo
 
 
@@ -39,7 +39,6 @@ FUENTES = {
     "estatus_docente": "SELECT id_estatus_docente, estatus FROM estatus_docentes ORDER BY id_estatus_docente",
     "estatus_espacio": "SELECT id_estatus_espacio, estatus FROM estatus_espacios ORDER BY id_estatus_espacio",
     "estatus_seccion": "SELECT id_estatus_seccion, estatus FROM estatus_secciones ORDER BY id_estatus_seccion",
-    "turno": "SELECT id_turno, nombre_turno FROM turnos_academicos ORDER BY id_turno",
     "espacio": "SELECT id_espacio, CONCAT(codigo_aula, ' · ', nombre_ubicacion) FROM espacios ORDER BY codigo_aula",
     "semestre": "SELECT id_semestre, CONCAT(numero_semestre, '.º semestre') "
                 "FROM semestres WHERE id_carrera = %s ORDER BY numero_semestre",
@@ -51,7 +50,15 @@ def pares(consulta, parametros=()):
     return [tuple(fila.values()) for fila in consultar(consulta, parametros)]
 
 
-def vista_catalogo(padre, contexto, catalogo, acciones=None, mostrar_titulo=True):
+ELEMENTOS = {
+    "docentes": "un docente", "carreras": "una carrera", "semestres": "un semestre",
+    "periodos_academicos": "un período académico", "secciones": "una sección",
+    "materias": "una materia", "espacios": "un aula o laboratorio",
+}
+
+
+def vista_catalogo(padre, contexto, catalogo, acciones=None, mostrar_titulo=True, nuevo=None, *,
+                   ajustes=None, acciones_generales=()):
     if mostrar_titulo:
         titulo(padre, catalogo.nombre)
     if catalogo.por_carrera and contexto.carrera is None:
@@ -101,7 +108,20 @@ def vista_catalogo(padre, contexto, catalogo, acciones=None, mostrar_titulo=True
 
     def seleccionado():
         seleccion = vista.selection()
-        return int(seleccion[0]) if seleccion else None
+        if seleccion:
+            return int(seleccion[0])
+        avisar_seleccion(vista, ELEMENTOS.get(catalogo.tabla, "un registro"))
+        return None
+
+    def ejecutar(accion):
+        pk = seleccionado()
+        if pk is not None:
+            accion(pk, cargar)
+
+    def editar_seleccion():
+        pk = seleccionado()
+        if pk is not None:
+            editar(pk)
 
     def eliminar():
         pk = seleccionado()
@@ -124,7 +144,8 @@ def vista_catalogo(padre, contexto, catalogo, acciones=None, mostrar_titulo=True
 
     def editar(pk=None):
         actual = registros.get(pk, {})
-        ventana, cuerpo = dialogo(padre, "Editar registro" if pk else "Nuevo registro")
+        nombre = actual.get("codigo_grupo", "registro")
+        ventana, cuerpo = dialogo(padre, f"Editar {nombre}" if pk else "Nuevo registro")
         variables = []
         cuerpo.columnconfigure(1, weight=1)
         try:
@@ -139,11 +160,11 @@ def vista_catalogo(padre, contexto, catalogo, acciones=None, mostrar_titulo=True
                     mapa = opciones(widget, pares(FUENTES[campo.fuente], parametros), valor,
                                     "Sin asignar" if campo.opcional else None)
                 elif campo.tipo == "bool":
-                    variable = tk.BooleanVar(value=bool(valor))
-                    widget = ttk.Checkbutton(cuerpo, variable=variable)
+                    variable = tk.BooleanVar(master=cuerpo, value=bool(valor))
+                    widget = interruptor(cuerpo, variable, ajustes=ajustes)
                 else:
                     widget = ttk.Entry(cuerpo, textvariable=variable, width=35)
-                widget.grid(row=indice, column=1, sticky="ew", pady=4)
+                widget.grid(row=indice, column=1, sticky="w" if campo.tipo == "bool" else "ew", pady=4)
                 variables.append((campo, variable, mapa))
         except (Error, ValueError) as error:
             ventana.destroy()
@@ -194,16 +215,7 @@ def vista_catalogo(padre, contexto, catalogo, acciones=None, mostrar_titulo=True
                     sql = f"UPDATE {catalogo.tabla} SET {cambios} WHERE {catalogo.pk} = %s"
                     if catalogo.por_periodo:
                         with transaccion() as cursor:
-                            semestre = seccion_del_periodo(cursor, contexto, pk)
-                            if semestre != datos["id_semestre"]:
-                                cursor.execute("SELECT 1 FROM materia_seccion WHERE id_seccion = %s LIMIT 1", (pk,))
-                                if cursor.fetchone():
-                                    raise ValueError("Esta sección ya tiene asignaturas. Crea otra para cambiar el semestre.")
-                            campos_historicos = ("codigo_grupo", "identificador", "id_turno", "id_semestre")
-                            if any(actual[campo] != datos[campo] for campo in campos_historicos):
-                                cursor.execute(catalogo.historico, (pk,))
-                                if cursor.fetchone():
-                                    raise ValueError("La sección ya forma parte de un horario guardado.")
+                            seccion_del_periodo(cursor, contexto, pk)
                             cursor.execute(sql, (*datos.values(), pk))
                     elif not contexto.usuario.administrador and catalogo.tabla in ("docentes", "espacios"):
                         with transaccion() as cursor:
@@ -224,19 +236,22 @@ def vista_catalogo(padre, contexto, catalogo, acciones=None, mostrar_titulo=True
         )
         ventana.bind("<Escape>", lambda _: ventana.destroy())
 
-    operativo = catalogo.tabla in ("docentes", "materias", "semestres", "espacios")
-    puede_editar = (not contexto.usuario.administrador if catalogo.por_periodo
-                    else contexto.usuario.administrador or operativo)
+    operativo = catalogo.tabla in ("docentes", "materias", "semestres", "espacios", "secciones")
+    puede_editar = contexto.usuario.administrador or operativo
     if puede_editar or catalogo.tabla == "periodos_academicos":
-        ttk.Button(barra, text="Nuevo", style="Primary.TButton", command=editar).pack(side="left", padx=3)
+        comando = editar if nuevo is None else lambda: nuevo(padre, contexto, cargar)
+        ttk.Button(barra, text="Nuevo" if nuevo is None else "Crear secciones",
+                   style="Primary.TButton", command=comando).pack(side="left", padx=3)
     if puede_editar:
-        ttk.Button(barra, text="Editar", command=lambda: seleccionado() and editar(seleccionado())).pack(side="left", padx=3)
+        ttk.Button(barra, text="Editar", command=editar_seleccion).pack(side="left", padx=3)
         if contexto.usuario.administrador or catalogo.por_periodo:
             ttk.Button(barra, text="Eliminar", command=eliminar).pack(side="left", padx=3)
-        vista.bind("<Double-1>", lambda _: seleccionado() and editar(seleccionado()))
+        vista.bind("<Double-1>", lambda evento: editar_seleccion() if vista.identify_row(evento.y) else None)
     if acciones:
         for etiqueta, accion in acciones:
-            ttk.Button(barra, text=etiqueta, command=lambda a=accion: a(seleccionado(), cargar)).pack(side="left", padx=3)
+            ttk.Button(barra, text=etiqueta, command=lambda a=accion: ejecutar(a)).pack(side="left", padx=3)
+    for etiqueta, accion in acciones_generales:
+        ttk.Button(barra, text=etiqueta, command=lambda a=accion: a(cargar)).pack(side="left", padx=3)
     filtro.trace_add("write", mostrar)
     cargar()
 

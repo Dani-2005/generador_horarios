@@ -1,6 +1,7 @@
 """Ejemplo de Ingeniería de Sistemas para probar la generación desde la aplicación."""
 
 from unefa.conexion import transaccion
+from unefa.secciones import codigos_secciones
 
 
 PERIODO = "Prueba Sistemas 2026-I"
@@ -11,12 +12,15 @@ DOCENTES = (
     ("CJU-37314", "Mariana", "Medio tiempo", 8, (2, 3, 5)),
     ("TTC-31154", "Daniel", "Tiempo completo", 12, (1, 2, 4, 5)),
     ("DIN-31183", "Gabriela", "Dedicación exclusiva", 8, (2, 3, 4, 5)),
+    ("SIS-08-ET", "Luis", "Medio tiempo", 6, (1, 2, 3, 4, 5)),
+    ("SIS-08-ENT", "Carla", "Medio tiempo", 6, (1, 2, 3, 4, 5)),
+    ("ACT-11010", "Rafael", "Tiempo variable", 4, (1, 2, 3, 4, 5)),
 )
 
 
 def cargar_prueba(contexto):
-    if contexto.usuario.administrador:
-        raise ValueError("Entra con la cuenta de coordinación de Sistemas.")
+    if contexto.carrera is None:
+        raise ValueError("Selecciona Ingeniería de Sistemas para cargar el ejemplo.")
     with transaccion() as cursor:
         cursor.execute("""SELECT COUNT(*) AS total FROM information_schema.tables
                           WHERE table_schema=DATABASE() AND table_name IN ('carga_lectiva_periodo','docencia_compartida')""")
@@ -26,14 +30,16 @@ def cargar_prueba(contexto):
                        (contexto.carrera,))
         if not cursor.fetchone():
             raise ValueError("Este ejemplo corresponde a Ingeniería de Sistemas.")
+        grupos = codigos_secciones("SIS", 8, [], 2)
         cursor.execute("SELECT id_periodo FROM periodos_academicos WHERE nombre_periodo=%s", (PERIODO,))
         existente = cursor.fetchone()
         if existente:
-            cursor.execute("""SELECT COUNT(*) AS total FROM secciones s JOIN semestres n USING (id_semestre)
-                              WHERE s.id_periodo=%s AND n.id_carrera=%s AND s.codigo_grupo IN ('PR-8-D1','PR-8-D2')""",
+            cursor.execute("""SELECT s.codigo_grupo FROM secciones s JOIN semestres n USING (id_semestre)
+                              WHERE s.id_periodo=%s AND n.id_carrera=%s""",
                            (existente["id_periodo"], contexto.carrera))
-            if cursor.fetchone()["total"] != 2:
-                raise ValueError("El período de prueba ya existe con otros datos. Revísalo en Planificación.")
+            codigos = {fila["codigo_grupo"] for fila in cursor.fetchall()}
+            if not ({codigo for codigo, _ in grupos} <= codigos or {"PR-8-D1", "PR-8-D2"} <= codigos):
+                raise ValueError("El período de prueba ya existe con otros datos. Revísalo en Secciones.")
             return existente["id_periodo"]
 
         cursor.execute("""SELECT m.id_materia, m.codigo_materia, m.id_semestre, m.horas_semanales
@@ -43,12 +49,12 @@ def cargar_prueba(contexto):
         if {codigo: carga for codigo, _, _, carga, _ in DOCENTES} != {
             codigo: 2 * fila["horas_semanales"] for codigo, fila in materias.items()
         }:
-            raise ValueError("El ejemplo requiere las cinco materias con código de 8.º del pensum diurno 2010.")
+            raise ValueError("El ejemplo requiere las ocho materias de 8.º, incluidas las electivas y la actividad complementaria.")
         cursor.execute("""SELECT id_espacio FROM espacios JOIN estatus_espacios USING (id_estatus_espacio)
                           WHERE estatus='Activo' AND tipo_espacio='Aula' ORDER BY codigo_aula LIMIT 2""")
         aulas = cursor.fetchall()
         if len(aulas) < 2:
-            raise ValueError("Activa dos aulas en Espacios para cargar el ejemplo.")
+            raise ValueError("Activa dos aulas en Aulas y laboratorios para cargar el ejemplo.")
         cursor.execute("""SELECT id_turno, id_bloque FROM bloques_horas JOIN turnos_academicos USING (id_turno)
                           WHERE nombre_turno='Diurno' ORDER BY bloques_horas.hora_inicio""")
         bloques = cursor.fetchall()
@@ -70,10 +76,10 @@ def cargar_prueba(contexto):
                           VALUES (%s,'2026-01-12','2026-06-30')""", (PERIODO,))
         periodo = cursor.lastrowid
         secciones = []
-        for numero, aula in enumerate(aulas, 1):
+        for (grupo, identificador), aula in zip(grupos, aulas):
             cursor.execute("""INSERT INTO secciones (codigo_grupo,identificador,id_semestre,id_turno,id_espacio,id_periodo)
                               VALUES (%s,%s,%s,%s,%s,%s)""",
-                           (f"PR-8-D{numero}", f"D-{numero}", next(iter(materias.values()))["id_semestre"],
+                           (grupo, identificador, next(iter(materias.values()))["id_semestre"],
                             bloques[0]["id_turno"], aula["id_espacio"], periodo))
             secciones.append(cursor.lastrowid)
         for i, (codigo, nombre, dedicacion, carga, dias) in enumerate(DOCENTES, 1):

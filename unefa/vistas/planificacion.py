@@ -6,7 +6,7 @@ from tkinter import BooleanVar, messagebox, ttk
 from mysql.connector import Error
 
 from unefa.conexion import consultar, transaccion
-from unefa.vistas.interfaz import dialogo, informar_error, opciones, titulo
+from unefa.vistas.interfaz import dialogo, informar_error, opciones
 
 
 def verificar_migracion():
@@ -14,9 +14,14 @@ def verificar_migracion():
         """SELECT COUNT(*) AS total FROM information_schema.columns
            WHERE table_schema = DATABASE() AND
              ((column_name = 'id_periodo' AND table_name IN ('secciones', 'restricciones_manuales'))
+              OR (column_name = 'planta' AND table_name = 'espacios')
+              OR (column_name = 'requiere_planta_baja' AND table_name = 'docentes')
+              OR (column_name = 'id_aula_obligatoria' AND table_name = 'materia_seccion')
+              OR (column_name = 'id_horario_maestro' AND table_name = 'variaciones_docentes')
+              OR (column_name = 'id_celda' AND table_name = 'variacion_bloques')
               OR (column_name = 'id_celda' AND table_name = 'bloques_solo_siceu'))""",
     )
-    if filas[0]["total"] != 3:
+    if filas[0]["total"] != 8:
         raise ValueError("Actualiza la base con base_de_datos/sistema_horarios_unefa.sql para habilitar la planificación.")
 
 
@@ -49,8 +54,7 @@ class CopiaPlanificacion:
 
 
 def copiar_planificacion(contexto, origen, copiar_disponibilidad=False):
-    if contexto.usuario.administrador or contexto.carrera is None or contexto.periodo is None:
-        raise ValueError("Selecciona un período de destino como coordinador de carrera.")
+    contexto.validar_planificacion()
     if origen == contexto.periodo:
         raise ValueError("Selecciona un período distinto como origen.")
     if copiar_disponibilidad and origen is None:
@@ -93,7 +97,7 @@ def copiar_planificacion(contexto, origen, copiar_disponibilidad=False):
             )
             destino = cursor.lastrowid
             cursor.execute(
-                """SELECT ms.id_materia, ms.id_docente,
+                """SELECT ms.id_materia, ms.id_docente, ms.id_aula_obligatoria,
                           CASE WHEN dc.id_carrera IS NOT NULL AND dm.id_materia IS NOT NULL
                                  AND d.aprobado_desarrollo_docente = 1 AND e.estatus = 'Activo'
                                THEN ms.id_docente END AS docente_vigente
@@ -108,8 +112,10 @@ def copiar_planificacion(contexto, origen, copiar_disponibilidad=False):
             asignaciones = cursor.fetchall()
             if asignaciones:
                 cursor.executemany(
-                    "INSERT INTO materia_seccion (id_seccion, id_materia, id_docente) VALUES (%s, %s, %s)",
-                    [(destino, a["id_materia"], a["docente_vigente"]) for a in asignaciones],
+                    """INSERT INTO materia_seccion (id_seccion, id_materia, id_docente, id_aula_obligatoria)
+                       VALUES (%s, %s, %s, %s)""",
+                    [(destino, a["id_materia"], a["docente_vigente"], a["id_aula_obligatoria"])
+                     for a in asignaciones],
                 )
                 cursor.execute("""INSERT INTO docencia_compartida(id_ms)
                                SELECT nueva.id_ms FROM materia_seccion previa
@@ -178,37 +184,3 @@ def abrir_copia(padre, contexto, recargar):
     combo.bind("<<ComboboxSelected>>", elegir)
     elegir()
     ttk.Button(cuerpo, text="Copiar a este período", style="Primary.TButton", command=copiar).pack(anchor="e")
-
-
-def vista_planificacion(padre, contexto, inicial=None):
-    from unefa.vistas.disponibilidad import vista_disponibilidad
-    from unefa.vistas.restricciones import vista_restricciones
-    from unefa.vistas.secciones import vista_secciones
-
-    titulo(padre, "Planificación del período", "Gestiona las secciones, sus materias y la disponibilidad docente.")
-    if contexto.carrera is None or contexto.periodo is None:
-        ttk.Label(padre, text="Selecciona una carrera y un período en la barra superior.").pack(anchor="w")
-        return
-    verificar_migracion()
-    tabs = ttk.Notebook(padre)
-    tabs.pack(fill="both", expand=True)
-    paneles = {}
-    for nombre, vista in (("Secciones y asignaciones", vista_secciones),
-                          ("Disponibilidad docente", vista_disponibilidad),
-                          ("Restricciones", vista_restricciones)):
-        marco = ttk.Frame(tabs, padding=(10, 12))
-        tabs.add(marco, text=nombre)
-        paneles[str(marco)] = (marco, vista)
-        if nombre == inicial:
-            tabs.select(marco)
-
-    def mostrar(_=None):
-        marco, vista = paneles[tabs.select()]
-        for hijo in marco.winfo_children():
-            hijo.destroy()
-        try:
-            vista(marco, contexto)
-        except (Error, ValueError) as error:
-            informar_error(marco, error)
-
-    tabs.bind("<<NotebookTabChanged>>", mostrar)

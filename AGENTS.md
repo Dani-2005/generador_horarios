@@ -1,0 +1,81 @@
+# Guía de trabajo para agentes
+
+Este archivo se aplica a todo el repositorio `generador_horarios`. El proyecto es una aplicación de escritorio para la planificación académica de la UNEFA, Núcleo Falcón, Extensión Punto Fijo. Trabaja y comunica los cambios en español.
+
+## Instrucciones del usuario
+
+- **Mantén los cambios en esta PC. No subas nada a GitHub hasta que el usuario lo autorice explícitamente.** Esto incluye `git push`, publicar ramas, abrir solicitudes de incorporación y subir archivos por otros medios. Pedir una modificación local no autoriza publicarla.
+- Antes de editar, revisa `git status --short`. Conserva el trabajo local del usuario y de sesiones anteriores, incluidos los archivos sin seguimiento. Evita descartar cambios o sobrescribir configuraciones locales.
+- No incluyas contraseñas, credenciales, datos personales de docentes ni volcados de la base local en código, documentación, pruebas o mensajes. Revisa los cambios en la configuración de conexión antes de preparar una entrega.
+- Mantén esta guía al día cuando cambien las reglas de negocio, la arquitectura o las instrucciones de trabajo. Documenta los pasos de uso en `README.md`.
+
+## Mapa del proyecto
+
+| Ruta | Responsabilidad |
+|---|---|
+| `app.py`, `login.py` | Lanzadores desde la raíz |
+| `unefa/app.py` | Inicio, navegación, selección de carrera y período, comandos de administración |
+| `unefa/conexion.py` | MySQL, transacciones, autenticación con bcrypt, usuario y contexto |
+| `unefa/credenciales.py` | Almacenamiento opcional de la cuenta en Windows |
+| `unefa/secciones.py`, `unefa/vistas/secciones.py` | Códigos, creación por lotes y asignaciones |
+| `unefa/pensum_sistemas.py`, `datos/pensum/` | Importación del pensum diurno de Sistemas |
+| `unefa/vistas/menu.py`, `interfaz.py`, `dashboard.py` | Menú desplegable, componentes visuales y progreso del período |
+| `unefa/vistas/preparacion.py`, `generar_horario.py` | Diagnóstico de pendientes y generación con OR-Tools CP-SAT |
+| `unefa/horarios.py` | Versiones, validaciones, ajustes de bloques, revisión y publicación |
+| `unefa/sustituciones.py`, `unefa/vigencias.py` | Propuestas, aprobación y consulta de sustituciones por fecha |
+| `unefa/vistas/sustituciones.py`, `vigencia.py` | Solicitudes de sustitución y selector de fecha del visor y los reportes |
+| `unefa/distribucion.py` | Continuidad diaria por materia, huecos de estudiantes e indicadores por propuesta |
+| `unefa/vistas/visor_horarios.py`, `reportes.py` | Consulta de horarios y exportación en PDF y CSV |
+| `base_de_datos/sistema_horarios_unefa.sql` | Instalación y actualización de MySQL, procedimientos y validaciones |
+| `tests/` | Pruebas con `unittest` |
+
+## Reglas académicas acordadas
+
+- Para Ingeniería de Sistemas, conserva la clave interna `SIS` del pensum y usa `2630` en los códigos de sección. El formato es `07S-2630-D1` para séptimo semestre regular, Sistemas, sección diurna 1. El semestre lleva dos dígitos y va primero.
+- Mantén sincronizados el CSV, la tabla de referencia `pensum_sistemas_2010` del instalador y el importador. A las 57 asignaturas semanales del PDF se suman Cultura y Comunicación (`ACT-13010`, 6.º) y Tradición, Cultura y Folklore Local (`ACT-11010`, 8.º). Cada actividad tiene 0 UC y dos bloques semanales de 45 minutos. Se programan 59 asignaturas con 214 UC. Las claves SIS-07/08-ET y ENT de las electivas son internas. El Trabajo Especial de Grado `TGR-30010` añade 10 UC sin semestre y queda fuera de `materias` y del generador. Los requisitos son informativos.
+- En esta extensión se trabaja con secciones regulares `S` y diurnas `D1`, `D2`, `D3`, etc. No ofrecer `N1` ni `F1`. Una misma sección diurna puede recibir clases por la mañana y por la tarde. Los bloques de MySQL llamados `Diurno` y `Vespertino` representan esas dos franjas.
+- Una sección pertenece a un semestre de una carrera y a un período. Se puede repetir `D1` en otro semestre y reutilizar el código completo en otro período. Usa los identificadores de base de datos en las relaciones y conserva el historial.
+- La creación por lotes muestra los primeros números libres, incluidos en la comprobación los grupos inactivos. Revalida la selección al guardar y crea todo el lote en una transacción. La carga de materias del semestre viene marcada por defecto. Mantén la protección de secciones con horarios guardados.
+- Distingue habilitación del docente para una materia, preferencia de docente por sección, disponibilidad confirmada y carga semanal. Una preferencia no obliga al generador a elegir a ese docente. La docencia compartida se habilita por asignación.
+- La extensión ocupa un edificio de dos plantas. La columna virtual `espacios.planta` se deriva de `nombre_ubicacion` (1-XX abajo, 2-XX arriba). El código SICEU es independiente. `docentes.requiere_planta_baja` exige planta 1 en generación, ajustes y publicación. Una planta desconocida no cumple esa condición. No guardes motivos médicos.
+- Para clases consecutivas de la misma sección y día, prioriza conservar el salón y luego la planta. El aula base sigue siendo una preferencia. La segunda pasada del optimizador conserva docentes y horas y puede devolver el borrador inicial si agota el tiempo.
+- Exige una sola secuencia continua por materia, sección y día, comprobando la hora de fin e inicio real. El receso de mediodía rompe la continuidad. Penaliza los bloques lectivos libres internos por sección y día, y en menor medida las clases de tarde. Conserva ambas preferencias flexibles.
+- El salón obligatorio opcional se guarda en `materia_seccion.id_aula_obligatoria`. Respétalo al generar, ajustar, copiar y publicar. Si se fija, rige para todos los bloques de esa asignación y debe ser compatible con la accesibilidad y las prácticas.
+- Genera entre una y tres propuestas distintas por sección, materia, día y bloque. Las propuestas son temporales. Guarda únicamente la elegida tras la confirmación del usuario. No confundas los huecos de estudiantes de la comparación con las horas muertas docentes del histórico.
+- Respeta los cruces de sección, docente y aula, las horas de laboratorio, las restricciones y los horarios de otras carreras. El diagnóstico comprueba los datos de partida. El motor determina si existe un horario compatible.
+- El flujo es **Borrador → Revisado → Publicado**. Los ajustes y la selección de horas presenciales se hacen en borrador. Los bloques «Solo SICEU» siguen reservando aula y carga docente. Los reportes publicados permiten filtrar por sección, docente y aula o exportar toda la carrera.
+- En **Gestión docente → Sustituciones docentes** ambas cuentas gestionan solicitudes en su carrera y período sobre la última publicación. Conserva intactas las celdas originales. Guarda los cambios por bloque y aplica únicamente los aprobados, con fechas inclusivas. Las vacantes conservan aula y sección. Usa motivos administrativos sin información clínica.
+- Valida de nuevo el origen y los recursos al registrar y al aprobar bajo el bloqueo del período. Comprueba cada tramo de vigencia y la reincorporación. Solo el nivel 3 permite mover otras materias de las mismas secciones con confirmación. Para las demás carreras reserva la unión de los cruces y considera la carga semanal máxima simultánea.
+
+## Permisos e interfaz
+
+- El superadministrador puede gestionar usuarios, carreras, períodos y la planificación completa de cualquier carrera seleccionada, incluidas las secciones y la publicación de horarios.
+- Cada coordinador trabaja en su carrera asignada. Mantén las comprobaciones de `Contexto`, los filtros por carrera y período y la protección de recursos compartidos al guardar. Ocultar botones por sí solo no controla el acceso.
+- En **Docentes → Habilitar materia** filtra por semestre, carrera vinculada al docente y materia. Revalida la carrera autorizada, la vinculación y el semestre de la materia antes de guardar o retirar la habilitación.
+- Conserva el **Panel principal** con su guía de diez pasos y las categorías desplegables de Gestión académica, Gestión docente, Infraestructura, Planificación, Reportes y Administración. Las secciones se crean en **Gestión académica → Secciones → Crear secciones**.
+- Al modificar rutas, revisa `GRUPOS` en el menú, el registro de vistas en `unefa/app.py` y los accesos desde el panel y Validación de datos. Prueba ambos roles y el tamaño mínimo de ventana de 1010 × 660.
+- Usa Tkinter y ttk con el estilo institucional existente. Respeta las preferencias locales en `.preferencias/`. Programa animaciones mediante `after`, cancela las pendientes al destruir los controles y evita bloquear el hilo gráfico. La generación corre en segundo plano.
+- Abre los formularios modales con `dialogo` de `unefa/vistas/interfaz.py`. Se muestran centrados sobre la ventana que los abrió tras calcular su tamaño. En Windows respeta el área de trabajo del monitor de esa ventana.
+- Usa `avisar_seleccion` cuando una acción requiera una fila y falte la selección. En los catálogos separa las acciones por fila de las generales, como Copiar período, que funcionan sin selección.
+- Reutiliza `interruptor` de `unefa/vistas/interfaz.py` con los ajustes de animación de la cuenta. Si se vuelve a pulsar durante la transición, continúa desde la posición visible. En Docentes los cambios se aplican al pulsar Guardar. El interruptor global de sustituciones se aplica al instante.
+
+## Conexión y datos locales
+
+- El interruptor de sustituciones de **Administración → Configuración** es global y se guarda en `configuracion_sistema` en MySQL. Solo lo modifica un superadministrador activo. Comprueba el estado al desplegar Gestión docente y dentro de las transacciones de registro y resolución. Las consultas de horarios, los reportes y las reservas siguen considerando las sustituciones aprobadas aunque el módulo esté desactivado.
+
+- Para MySQL local usa `127.0.0.1` por defecto. En este equipo `localhost` introducía demoras. Respeta las variables `UNEFA_DB_*` descritas en el README. Usa consultas parametrizadas, `consultar` para lecturas reutilizables por hilo y `transaccion` para operaciones atómicas.
+- El interruptor «Recordar mis credenciales» se sincroniza con la cuenta guardada y se apaga al cambiar de usuario o pulsar «Olvidar cuenta». Guarda las credenciales en el Administrador de credenciales de Windows solo después de autenticar la cuenta. Vuelve a validarla al entrar. Conserva el acceso manual cuando el almacén no esté disponible. La clave de MySQL se gestiona por separado.
+- La instalación local ya cuenta con períodos de demostración. No presupongas sus identificadores ni cantidades. No vuelvas a cargar el esquema o los datos de prueba para cambios de interfaz. Usa datos ficticios y pruebas aisladas o transacciones revertidas para comprobar escrituras.
+
+## Ejecución y comprobaciones
+
+Ejecuta desde la raíz del repositorio. El README explica la instalación de Python, las dependencias y MySQL 8.0.29 o posterior. Para la suite completa usa Python 3.11 o posterior con Tk disponible.
+
+```powershell
+python -m unittest discover -s tests -v
+python -m compileall -q unefa
+git diff --check
+git status --short
+```
+
+Para iniciar la interfaz usa `python app.py --pedir-clave-db` o `python app.py` si la conexión ya está configurada. Prueba el flujo afectado además de ejecutar los tests. Informa qué cambió, qué comprobaste y cualquier limitación pendiente.

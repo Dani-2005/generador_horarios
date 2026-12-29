@@ -5,7 +5,7 @@ from mysql.connector import Error
 
 from unefa.vistas.catalogos import pares
 from unefa.conexion import consultar, crear_usuario, escribir
-from unefa.vistas.interfaz import dialogo, informar_error, llenar, opciones, tabla, titulo
+from unefa.vistas.interfaz import avisar_seleccion, dialogo, informar_error, llenar, opciones, tabla, titulo
 
 
 def vista_usuarios(padre, contexto):
@@ -62,6 +62,7 @@ def vista_usuarios(padre, contexto):
     def restablecer():
         elegida = vista.selection()
         if not elegida:
+            avisar_seleccion(vista, "un usuario")
             return
         pk = int(elegida[0])
         ventana, cuerpo = dialogo(padre, f"Contraseña de {usuarios[pk]['username']}")

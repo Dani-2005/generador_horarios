@@ -1,7 +1,9 @@
+from dataclasses import replace
 from tkinter import messagebox, ttk
 
 from mysql.connector import Error
 
+from unefa.conexion import consultar
 from unefa.vistas.catalogos import Campo, Catalogo, vista_catalogo
 from unefa.vistas.interfaz import informar_error
 from unefa.pensum_sistemas import cargar_pensum_sistemas
@@ -25,6 +27,19 @@ MATERIAS = Catalogo(
 )
 
 
+SISTEMAS = replace(
+    MATERIAS,
+    nombre="Pensum de Sistemas · Diurno 2010",
+    columnas=(*MATERIAS.columnas[:3], ("horas_teoricas", "T", 38), ("horas_practicas", "P", 38),
+              ("horas_laboratorio", "L", 38), ("horas_semanales", "Total", 50),
+              ("uc", "UC", 42), ("requisitos", "Requisitos", 176)),
+    consulta="""SELECT m.*, s.numero_semestre, p.uc, p.requisitos
+                FROM materias m JOIN semestres s USING (id_semestre)
+                LEFT JOIN pensum_sistemas_2010 p ON p.codigo=m.codigo_materia AND p.semestre=s.numero_semestre
+                WHERE s.id_carrera=%s ORDER BY s.numero_semestre, m.nombre_asignatura""",
+)
+
+
 def vista_materias(padre, contexto, recargar=None):
     if contexto.usuario.administrador and recargar:
         barra = ttk.Frame(padre)
@@ -33,7 +48,8 @@ def vista_materias(padre, contexto, recargar=None):
         def cargar_plan():
             confirma = messagebox.askyesno(
                 "Pensum diurno 2010",
-                "¿Cargar las 53 materias con código del pensum diurno de Ingeniería de Sistemas?",
+                "¿Cargar las 59 asignaturas de Sistemas, incluidas las dos actividades complementarias y las cuatro electivas, "
+                "junto con la referencia del Trabajo Especial de Grado?",
                 parent=padre,
             )
             if not confirma:
@@ -47,4 +63,15 @@ def vista_materias(padre, contexto, recargar=None):
             recargar()
 
         ttk.Button(barra, text="Cargar pensum de Sistemas", style="Primary.TButton", command=cargar_plan).pack(side="right")
-    vista_catalogo(padre, contexto, MATERIAS)
+    sistemas = consultar("SELECT 1 FROM carreras WHERE id_carrera=%s AND codigo_carrera='SIS'", (contexto.carrera,))
+    if sistemas:
+        grado = consultar("""SELECT codigo, asignatura, uc, requisitos,
+                             (SELECT SUM(uc) FROM pensum_sistemas_2010) AS total
+                             FROM pensum_sistemas_2010 WHERE codigo='TGR-30010'""")
+        if grado:
+            g = grado[0]
+            ttk.Label(padre, style="Muted.TLabel", wraplength=680, text=(
+                f"{g['codigo']} · {g['asignatura']} · {g['uc']} UC · Requiere {g['requisitos']} · Sin horario semanal\n"
+                f"Plan completo de {g['total']} UC. Las claves SIS- de las electivas son internas."
+            )).pack(side="bottom", anchor="w", pady=(8, 0))
+    vista_catalogo(padre, contexto, SISTEMAS if sistemas else MATERIAS)

@@ -12,6 +12,15 @@ ARCHIVO = Path(__file__).resolve().parents[1] / "datos" / "pensum" / "pensum_sis
 NOMBRE_CARRERA = "Ingeniería de Sistemas"
 CODIGO_CARRERA = "SIS"
 NOMBRES_SISTEMAS = {"ingenieria de sistemas", "ingenieria en sistemas", "sistemas"}
+ELECTIVAS = {"Electiva Técnica": "ET", "Electiva No Técnica": "ENT"}
+CODIGO_CULTURA = "ACT-13010"
+COMPLEMENTARIAS = {
+    CODIGO_CULTURA: (6, "Cultura y Comunicación"),
+    "ACT-11010": (8, "Tradición, Cultura y Folklore Local"),
+}
+# Teoría, práctica, laboratorio y unidades de crédito impresas en el plan.
+TOTALES = ((17, 14, 0, 23), (17, 14, 5, 25), (17, 13, 5, 24), (21, 14, 6, 28),
+           (22, 13, 6, 29), (23, 14, 6, 30), (24, 9, 6, 30), (21, 10, 0, 25))
 
 
 def normalizar(texto):
@@ -21,10 +30,15 @@ def normalizar(texto):
 
 @dataclass(frozen=True)
 class MateriaPensum:
-    semestre: int
+    semestre: int | None
     codigo: str
     nombre: str
     horas: tuple[int, int, int]
+    uc: int
+    requisitos: str
+
+    def registro(self):
+        return self.codigo, self.nombre, self.semestre, *self.horas, self.uc, self.requisitos
 
 
 @dataclass(frozen=True)
@@ -41,13 +55,13 @@ class ResultadoPensum:
                 f"Materias que ya estaban registradas: {self.materias_existentes}")
 
 
-def leer_pensum(ruta=ARCHIVO):
+def leer_plan(ruta=ARCHIVO):
     materias = []
     codigos = set()
     with open(ruta, encoding="utf-8-sig", newline="") as archivo:
         lector = csv.DictReader(archivo, delimiter=";")
         requeridas = {"semestre", "codigo_materia", "nombre_asignatura", "horas_teoricas",
-                      "horas_practicas", "horas_laboratorio", "horas_semanales"}
+                      "horas_practicas", "horas_laboratorio", "horas_semanales", "unidades_credito", "requisitos"}
         if not requeridas.issubset(lector.fieldnames or ()):
             raise ValueError("Al CSV del pensum le faltan las columnas requeridas.")
         for fila in lector:
@@ -59,25 +73,45 @@ def leer_pensum(ruta=ARCHIVO):
                 total = int(fila["horas_semanales"])
                 if sum(horas) != total or min(horas) < 0:
                     raise ValueError("Las horas totales no coinciden con el desglose.")
-                if codigo == "PSI-30010" and not fila["semestre"].strip() and total == 0:
-                    continue
-                semestre = int(fila["semestre"])
-                if not codigo and semestre in (7, 8) and normalizar(nombre) in (
-                    "electiva tecnica", "electiva no tecnica",
-                ):
-                    continue
-                if not (1 <= semestre <= 8 and 1 <= len(codigo) <= 20
-                        and 1 <= len(nombre) <= 150 and 1 <= total <= 127):
-                    raise ValueError("La materia tiene código, semestre, nombre u horas fuera del rango permitido.")
+                uc = int(fila["unidades_credito"])
+                requisitos = fila["requisitos"].strip()
+                semestre = int(fila["semestre"]) if fila["semestre"].strip() else None
+                if codigo == "TGR-30010":
+                    if (semestre, nombre, total, uc, requisitos) != (None, "Trabajo Especial de Grado", 0, 10, "214 UC"):
+                        raise ValueError("Revisa los datos del Trabajo Especial de Grado.")
+                elif semestre not in range(1, 9) or not 1 <= total <= 127:
+                    raise ValueError("La materia debe tener semestre y horas semanales.")
+                if not codigo and semestre in (7, 8) and nombre in ELECTIVAS:
+                    codigo = f"SIS-{semestre:02d}-{ELECTIVAS[nombre]}"
+                if codigo in COMPLEMENTARIAS:
+                    if (semestre, nombre) != COMPLEMENTARIAS[codigo] or uc != 0 or horas != (2, 0, 0):
+                        raise ValueError(f"Revisa el semestre, nombre, créditos y horas de {codigo}.")
+                elif not 1 <= uc <= 10:
+                    raise ValueError("Revisa las unidades de crédito.")
+                if not (1 <= len(codigo) <= 20 and 1 <= len(nombre) <= 150 and len(requisitos) <= 80):
+                    raise ValueError("Revisa el código, nombre, créditos y requisitos.")
                 if codigo.casefold() in codigos:
                     raise ValueError(f"El código {codigo} está repetido.")
                 codigos.add(codigo.casefold())
-                materias.append(MateriaPensum(semestre, codigo, nombre, horas))
+                materias.append(MateriaPensum(semestre, codigo, nombre, horas, uc, requisitos))
             except (AttributeError, TypeError, ValueError) as error:
                 raise ValueError(f"Fila {lector.line_num} del pensum: {error}") from error
-    if len(materias) != 53 or {m.semestre for m in materias} != set(range(1, 9)):
-        raise ValueError("El plan diurno 2010 debe contener 53 materias con código, de 1.º a 8.º semestre.")
+    claves = {f"sis-{n:02d}-{sufijo.lower()}" for n in (7, 8) for sufijo in ELECTIVAS.values()}
+    claves.update(codigo.casefold() for codigo in COMPLEMENTARIAS)
+    claves.add("tgr-30010")
+    if len(materias) != 58 + len(COMPLEMENTARIAS) or not claves <= codigos:
+        raise ValueError("Revisa las 53 materias, las cuatro electivas, las actividades complementarias y el Trabajo Especial de Grado.")
+    # Las actividades complementarias del núcleo se suman a la carga impresa en el PDF.
+    for n, esperado in enumerate(TOTALES, 1):
+        filas = [(*m.horas, m.uc) for m in materias if m.semestre == n and m.codigo not in COMPLEMENTARIAS]
+        if tuple(map(sum, zip(*filas))) != esperado:
+            raise ValueError(f"Las horas o créditos del semestre {n} no coinciden con el pensum.")
     return materias
+
+
+def leer_pensum(ruta=ARCHIVO):
+    """Asignaturas que requieren bloques semanales."""
+    return [m for m in leer_plan(ruta) if m.semestre is not None]
 
 
 def _carrera_sistemas(cursor):
@@ -96,7 +130,8 @@ def _carrera_sistemas(cursor):
 
 
 def cargar_pensum_sistemas():
-    materias = leer_pensum()
+    plan = leer_plan()
+    materias = [m for m in plan if m.semestre is not None]
     with transaccion() as cursor:
         cursor.execute("SELECT GET_LOCK('unefa:pensum:diurno-2010:sis', 8) AS obtenido")
         if cursor.fetchone()["obtenido"] != 1:
@@ -137,6 +172,15 @@ def cargar_pensum_sistemas():
         if discrepancias:
             codigos = ", ".join(discrepancias)
             raise ValueError(f"La carga se canceló. Revisa estos códigos con datos distintos: {codigos}.")
+        cursor.executemany(
+            """INSERT INTO pensum_sistemas_2010
+               (codigo, asignatura, semestre, teoria, practica, laboratorio, uc, requisitos)
+               VALUES (%s,%s,%s,%s,%s,%s,%s,%s) AS nuevo
+               ON DUPLICATE KEY UPDATE asignatura=nuevo.asignatura, semestre=nuevo.semestre,
+               teoria=nuevo.teoria, practica=nuevo.practica, laboratorio=nuevo.laboratorio,
+               uc=nuevo.uc, requisitos=nuevo.requisitos""",
+            [m.registro() for m in plan],
+        )
         if nuevas:
             cursor.executemany(
                 """INSERT INTO materias (codigo_materia, nombre_asignatura, id_semestre,
