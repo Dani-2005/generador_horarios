@@ -1,11 +1,14 @@
 from collections import defaultdict
-from tkinter import BooleanVar, Listbox, StringVar, messagebox, ttk
+from tkinter import Listbox, StringVar, ttk
 
 from mysql.connector import Error
 
+from unefa.asignacion_aulas import ASIGNADOS, exigir_espacio
 from unefa.vistas.catalogos import Campo, Catalogo, SEMESTRES, pares, vista_catalogo
 from unefa.conexion import consultar, transaccion
+from unefa.distribucion import es_defensa, es_matematica, leer_reparto
 from unefa.secciones import codigos_secciones, crear_secciones
+from unefa.vistas.interfaz import advertir, mostrar_guardado
 from unefa.vistas.interfaz import avisar_seleccion, dialogo, informar_error, llenar, opciones, tabla, titulo
 from unefa.vistas.planificacion import abrir_copia, seccion_del_periodo
 
@@ -74,8 +77,8 @@ def nuevas_secciones(padre, contexto, recargar):
     lista.configure(yscrollcommand=scroll.set)
     scroll.pack(side="right", fill="y")
     lista.pack(fill="x", expand=True)
-    pensum = BooleanVar(value=True)
-    ttk.Checkbutton(cuerpo, text="Cargar las materias del semestre", variable=pensum).pack(anchor="w", pady=12)
+    ttk.Label(cuerpo, text="Las materias del semestre se agregan automáticamente.",
+              style="Muted.TLabel").pack(anchor="w", pady=12)
     previstas = []
 
     def actualizar(*_):
@@ -96,9 +99,10 @@ def nuevas_secciones(padre, contexto, recargar):
 
     def guardar():
         try:
-            crear_secciones(contexto, ids[combo.get()], previstas, pensum.get())
+            crear_secciones(contexto, ids[combo.get()], previstas)
             ventana.destroy()
             recargar()
+            mostrar_guardado(padre)
         except (Error, ValueError) as error:
             informar_error(ventana if ventana.winfo_exists() else padre, error)
 
@@ -114,7 +118,7 @@ def nuevas_secciones(padre, contexto, recargar):
 def vista_semestres(padre, contexto):
     def ver_secciones(semestre, _):
         if semestre is None or contexto.periodo is None:
-            messagebox.showinfo("Secciones", "Selecciona un período y un semestre para ver sus secciones.", parent=padre)
+            advertir("Secciones", "Selecciona un período y un semestre para ver sus secciones.", parent=padre)
             return
         try:
             filas = consultar(
@@ -133,7 +137,7 @@ def vista_semestres(padre, contexto):
             informar_error(padre, error)
             return
         if not filas:
-            messagebox.showinfo("Semestres", "El semestre ya no está disponible.", parent=padre)
+            advertir("Semestres", "El semestre ya no está disponible.", parent=padre)
             return
         ventana, cuerpo = dialogo(padre, f"Secciones del {filas[0]['numero_semestre']}.º semestre")
         if filas[0]["id_seccion"] is None:
@@ -214,9 +218,9 @@ def asignaciones(padre, contexto, seccion, preferido=None, al_guardar=None):
         informar_error(padre, error)
         return
     ventana, cuerpo = dialogo(padre, f"Materias y docentes · {grupo}")
-    ttk.Label(cuerpo, text="Selecciona una materia del semestre y su docente preferido.").pack(anchor="w")
+    ttk.Label(cuerpo, text="Escribe los bloques de 45 minutos por día. Deja las casillas vacías para usar el reparto automático.").pack(anchor="w")
     marco, listado = tabla(cuerpo, (("materia", "Asignatura", 260), ("docente", "Docente", 190),
-                                  ("aula", "Salón obligatorio", 180)), 7)
+                                  ("aula", "Salón obligatorio", 150), ("reparto", "Reparto", 120)), 5)
     marco.pack(fill="both", expand=True, pady=8)
     controles = ttk.Frame(cuerpo)
     controles.pack(fill="x", pady=5)
@@ -230,34 +234,91 @@ def asignaciones(padre, contexto, seccion, preferido=None, al_guardar=None):
     cb_aula = ttk.Combobox(espacios, state="readonly", width=38)
     cb_aula.pack(side="left", fill="x", expand=True)
     aulas = opciones(cb_aula, pares(
-        """SELECT id_espacio, CONCAT(nombre_ubicacion,' · ',codigo_aula) FROM espacios
-           JOIN estatus_espacios USING(id_estatus_espacio) WHERE estatus='Activo'
-           AND TRIM(tipo_espacio) NOT IN ('Ambiente','Referencia SICEU') ORDER BY nombre_ubicacion"""
+        "SELECT id_espacio, CONCAT(nombre_ubicacion,' · ',codigo_aula) " + ASIGNADOS +
+        " ORDER BY nombre_ubicacion", (contexto.carrera, contexto.periodo)
     ), vacio="Automático (preferir el aula base)")
     docentes = {}
-    materias = opciones(cb_materia, pares(
-        """SELECT id_materia, CONCAT(codigo_materia, ' · ', nombre_asignatura)
+    ficha = {f["id_materia"]: f for f in consultar(
+        """SELECT id_materia, codigo_materia, nombre_asignatura, horas_semanales
            FROM materias WHERE id_semestre = %s ORDER BY nombre_asignatura""", (semestre,),
-    ))
+    )}
+    materias = opciones(cb_materia, ((pk, f"{f['codigo_materia']} · {f['nombre_asignatura']}")
+                                     for pk, f in ficha.items()))
+    reparto = ttk.Frame(cuerpo)
+    reparto.pack(fill="x", pady=4)
+    ttk.Label(reparto, text="Dividir horas de materia").pack(side="left", padx=(0, 8))
+    campos = ttk.Frame(reparto)
+    campos.pack(side="left")
+    carga = ttk.Label(reparto, style="Muted.TLabel")
+    carga.pack(side="left", padx=8)
+    entradas = []
+    validar = (campos.register(lambda texto: not texto or
+                               (texto.isascii() and texto.isdecimal() and len(texto) <= 2)), "%P")
+
+    def leer_campos():
+        return "+".join(v.get() for v in entradas if v.get()) or None
+
+    def editar_reparto(materia, guardado):
+        for widget in campos.winfo_children():
+            widget.destroy()
+        entradas.clear()
+        total = materia["horas_semanales"]
+        if es_defensa(materia):
+            carga.configure(text="2 de terreno + 2 de teoría · Fijo")
+            return
+        if total < 4 and not guardado:
+            carga.configure(text=f"{total} bloques · Una sola sesión" if total else "Elige una materia")
+            return
+
+        def actualizar_total(*_):
+            usados = sum(int(v.get() or 0) for v in entradas)
+            faltan = total - usados
+            if not leer_campos():
+                estado = "Automático"
+            elif any(v.get() and not 2 <= int(v.get()) <= 14 for v in entradas):
+                estado = "De 2 a 14 por día"
+            elif faltan > 0:
+                estado = "Falta 1" if faltan == 1 else f"Faltan {faltan}"
+            elif faltan < 0:
+                estado = "Sobra 1" if faltan == -1 else f"Sobran {-faltan}"
+            else:
+                estado = "Completo"
+            carga.configure(text=f"{usados} de {total} · {estado}")
+
+        partes = guardado.split("+") if guardado else []
+        limite = min(total // 2, 5 if es_matematica(materia) else 6)
+        for i in range(max(limite, len(partes))):
+            if i:
+                ttk.Label(campos, text="+").pack(side="left", padx=2)
+            valor = StringVar(campos, value=partes[i] if i < len(partes) else "")
+            entradas.append(valor)
+            ttk.Entry(campos, width=3, justify="center", textvariable=valor,
+                      validate="key", validatecommand=validar).pack(side="left")
+            valor.trace_add("write", actualizar_total)
+        actualizar_total()
+
     seleccionadas = {}
 
     def cargar():
         filas = consultar(
             """SELECT ms.id_ms, ms.id_materia, ms.id_docente, m.nombre_asignatura,
                       CONCAT_WS(' ', d.primer_nombre, d.primer_apellido) AS docente,
-                      ms.id_aula_obligatoria, a.nombre_ubicacion AS aula
+                      ms.id_aula_obligatoria, a.nombre_ubicacion AS aula, ms.reparto_bloques
                FROM materia_seccion ms JOIN materias m USING (id_materia)
                LEFT JOIN espacios a ON a.id_espacio=ms.id_aula_obligatoria
                LEFT JOIN docentes d USING (id_docente)
-               WHERE ms.id_seccion = %s ORDER BY m.nombre_asignatura""", (seccion,),
+               WHERE ms.id_seccion = %s AND m.id_semestre = %s ORDER BY m.nombre_asignatura""", (seccion, semestre),
         )
         seleccionadas.clear()
         seleccionadas.update((fila["id_ms"], fila) for fila in filas)
-        llenar(listado, ((f["id_ms"], (f["nombre_asignatura"], f["docente"], f["aula"] or "Automático"))
+        llenar(listado, ((f["id_ms"], (f["nombre_asignatura"], f["docente"], f["aula"] or "Automático",
+                                      f["reparto_bloques"] or ("2+2 fijo" if es_defensa(f) else "Automático")))
                          for f in filas))
 
     def cargar_docentes(valor=None):
         actual = next((f for f in seleccionadas.values() if f["id_materia"] == materias.get(cb_materia.get())), {})
+        materia = ficha.get(materias.get(cb_materia.get()), {"horas_semanales": 0})
+        editar_reparto(materia, actual.get("reparto_bloques"))
         cb_aula.set(next((nombre for nombre, pk in aulas.items() if pk == actual.get("id_aula_obligatoria")),
                          "Aula inactiva · elige otra opción"))
         if valor is None:
@@ -293,14 +354,26 @@ def asignaciones(padre, contexto, seccion, preferido=None, al_guardar=None):
             if cb_aula.get() not in aulas:
                 raise ValueError("Cambia el salón inactivo o selecciona Automático.")
             aula = aulas[cb_aula.get()]
+            division = leer_campos()
+            partes = leer_reparto(ficha[materia], division)
+            if partes is None:
+                total = ficha[materia]["horas_semanales"]
+                raise ValueError(f"Distribuye los {total} bloques semanales en sesiones de al menos dos bloques "
+                                 "o deja todas las casillas vacías para usar el reparto automático.")
+            if partes:
+                division = "+".join(map(str, partes))
             with transaccion() as cursor:
                 actual = seccion_del_periodo(cursor, contexto, seccion)
-                cursor.execute("SELECT horas_laboratorio FROM materias WHERE id_materia = %s AND id_semestre = %s",
+                cursor.execute("SELECT horas_laboratorio, horas_semanales, nombre_asignatura FROM materias "
+                               "WHERE id_materia = %s AND id_semestre = %s FOR SHARE",
                                (materia, actual))
                 asignatura = cursor.fetchone()
                 if not asignatura:
                     raise ValueError("La materia ya no pertenece al semestre de la sección.")
+                if leer_reparto(asignatura, division) is None:
+                    raise ValueError("La carga de la materia cambió. Vuelve a abrir la asignación.")
                 if aula is not None:
+                    exigir_espacio(cursor, contexto, aula)
                     cursor.execute("""SELECT tipo_espacio FROM espacios JOIN estatus_espacios USING(id_estatus_espacio)
                                       WHERE id_espacio=%s AND estatus='Activo'
                                       AND TRIM(tipo_espacio) NOT IN ('Ambiente','Referencia SICEU') FOR SHARE""", (aula,))
@@ -322,29 +395,15 @@ def asignaciones(padre, contexto, seccion, preferido=None, al_guardar=None):
                     if not cursor.fetchone():
                         raise ValueError("El docente ya no está habilitado para esta materia y carrera.")
                 cursor.execute(
-                    """INSERT INTO materia_seccion (id_seccion, id_materia, id_docente, id_aula_obligatoria)
-                       VALUES (%s, %s, %s, %s) ON DUPLICATE KEY UPDATE id_docente=%s, id_aula_obligatoria=%s""",
-                    (seccion, materia, docente, aula, docente, aula),
+                    """INSERT INTO materia_seccion (id_seccion, id_materia, id_docente, id_aula_obligatoria, reparto_bloques)
+                       VALUES (%s, %s, %s, %s, %s) ON DUPLICATE KEY UPDATE
+                       id_docente=%s, id_aula_obligatoria=%s, reparto_bloques=%s""",
+                    (seccion, materia, docente, aula, division, docente, aula, division),
                 )
             cargar()
             if al_guardar:
                 al_guardar()
-        except (Error, ValueError) as error:
-            informar_error(ventana, error)
-
-    def cargar_pensum():
-        try:
-            with transaccion() as cursor:
-                seccion_del_periodo(cursor, contexto, seccion)
-                cursor.execute(
-                    """INSERT INTO materia_seccion (id_seccion, id_materia)
-                       SELECT s.id_seccion, m.id_materia FROM secciones s JOIN materias m USING (id_semestre)
-                       LEFT JOIN materia_seccion ms ON ms.id_seccion = s.id_seccion AND ms.id_materia = m.id_materia
-                       WHERE s.id_seccion = %s AND ms.id_ms IS NULL""", (seccion,),
-                )
-            cargar()
-            if al_guardar:
-                al_guardar()
+            mostrar_guardado(ventana)
         except (Error, ValueError) as error:
             informar_error(ventana, error)
 
@@ -352,7 +411,6 @@ def asignaciones(padre, contexto, seccion, preferido=None, al_guardar=None):
     cb_materia.bind("<<ComboboxSelected>>", lambda _: cargar_docentes(preferido))
     botones = ttk.Frame(cuerpo)
     botones.pack(fill="x", pady=6)
-    ttk.Button(botones, text="Cargar materias del semestre", command=cargar_pensum).pack(side="left")
     ttk.Button(botones, text="Guardar asignación", style="Primary.TButton", command=guardar).pack(side="right")
     cargar()
     cargar_docentes(preferido)

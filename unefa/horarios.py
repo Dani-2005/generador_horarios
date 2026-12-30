@@ -1,5 +1,6 @@
 """Lectura y guardado de versiones del horario UNEFA."""
 
+from unefa.asignacion_aulas import ASIGNADOS
 from unefa.conexion import consultar, transaccion
 from unefa.vigencias import bloques, carga_externa, externos, fecha_inicial
 from unefa.distribucion import rotular_defensa, verificar_continuidad, verificar_jornadas
@@ -77,6 +78,10 @@ def verificar_accesibilidad(cursor, filas):
 def _verificar_otros_horarios(cursor, contexto, filas):
     verificar_continuidad(filas)
     verificar_jornadas(filas)
+    cursor.execute("SELECT id_espacio " + ASIGNADOS + " FOR SHARE", (contexto.carrera, contexto.periodo))
+    permitidos = {r["id_espacio"] for r in cursor.fetchall()}
+    if any(not f.get("terreno") and f["id_espacio"] not in permitidos for f in filas):
+        raise ValueError("El horario contiene espacios sin asignar a esta carrera en este período.")
     cursor.execute(
         """SELECT ms.id_seccion, ms.id_materia, ms.id_aula_obligatoria
            FROM materia_seccion ms JOIN secciones s USING (id_seccion)

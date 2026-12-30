@@ -95,6 +95,16 @@ CREATE TABLE IF NOT EXISTS espacios (
   CONSTRAINT fk_espacios_estatus FOREIGN KEY (id_estatus_espacio) REFERENCES estatus_espacios (id_estatus_espacio)
 );
 
+CREATE TABLE IF NOT EXISTS espacios_carrera_periodo (
+  id_carrera INT NOT NULL,
+  id_periodo INT NOT NULL,
+  id_espacio INT NOT NULL,
+  PRIMARY KEY (id_carrera, id_periodo, id_espacio),
+  FOREIGN KEY (id_carrera) REFERENCES carreras(id_carrera) ON DELETE CASCADE,
+  FOREIGN KEY (id_periodo) REFERENCES periodos_academicos(id_periodo) ON DELETE CASCADE,
+  FOREIGN KEY (id_espacio) REFERENCES espacios(id_espacio) ON DELETE CASCADE
+);
+
 -- ---------------------------------------------------------------------
 -- 2. Docentes y pensum
 -- ---------------------------------------------------------------------
@@ -350,6 +360,7 @@ CREATE TABLE IF NOT EXISTS carga_lectiva_periodo (
   id_periodo INT NOT NULL,
   id_docente INT NOT NULL,
   horas_lectivas TINYINT UNSIGNED NOT NULL,
+  CONSTRAINT chk_carga_positiva CHECK (horas_lectivas >= 1),
   PRIMARY KEY (id_periodo, id_docente),
   FOREIGN KEY (id_periodo) REFERENCES periodos_academicos(id_periodo) ON DELETE CASCADE,
   FOREIGN KEY (id_docente) REFERENCES docentes(id_docente) ON DELETE CASCADE
@@ -827,6 +838,16 @@ SET @aula_variacion = IF(EXISTS (
 PREPARE migrar FROM @aula_variacion;
 EXECUTE migrar;
 DEALLOCATE PREPARE migrar;
+
+SET @unefa_reparto = IF(
+  EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema = 'sistema_horarios_unefa'
+         AND table_name = 'materia_seccion' AND column_name = 'reparto_bloques'),
+  'SELECT 1',
+  'ALTER TABLE sistema_horarios_unefa.materia_seccion ADD COLUMN reparto_bloques VARCHAR(24) NULL'
+);
+PREPARE unefa_migracion FROM @unefa_reparto;
+EXECUTE unefa_migracion;
+DEALLOCATE PREPARE unefa_migracion;
 
 SET @unefa_alter_aula_obligatoria = IF(
   EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema = 'sistema_horarios_unefa'

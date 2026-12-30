@@ -35,8 +35,19 @@ class PlanificacionTest(unittest.TestCase):
         self.assertIn("18 de 21", fila["estado"])
         fila.update(carga_total=0)
         diagnostico(self.contexto)
-        self.assertEqual(fila["destino"], "Carga académica")
+        self.assertEqual(fila["destino"], "Disponibilidad y carga")
+        fila.update(carga_total=28, capacidad_secciones=2)
+        diagnostico(self.contexto)
+        self.assertIn("2 de 3 secciones", fila["estado"])
+        self.assertEqual(fila["destino"], "Disponibilidad y carga")
         fila.update(nombre_asignatura="Defensa Integral I", horas_semanales=4, carga_total=8)
+        diagnostico(self.contexto)
+        self.assertIsNone(fila["destino"])
+        fila.update(capacidad_teoria=2)
+        diagnostico(self.contexto)
+        self.assertIn("Solo lunes a viernes", fila["estado"])
+        self.assertEqual(fila["destino"], "Disponibilidad y carga")
+        fila.update(capacidad_teoria=3)
         diagnostico(self.contexto)
         self.assertIsNone(fila["destino"])
 
@@ -51,7 +62,7 @@ class PlanificacionTest(unittest.TestCase):
             self.assertFalse(self.pasos(filas, [{"estado": "Borrador"}, publicada])[-1][2])
             fila["disponibles"] = 0
             filas, _ = diagnostico(self.contexto)
-            self.assertEqual(filas[0]["destino"], "Disponibilidad")
+            self.assertEqual(filas[0]["destino"], "Disponibilidad y carga")
             self.assertFalse(self.pasos(filas)[7][2])
 
 

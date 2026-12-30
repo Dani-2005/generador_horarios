@@ -13,6 +13,7 @@ PASOS = 12
 PALETAS = {
     "TButton": ((BLANCO, "#C8D4EA"), ("#E6EFFF", "#7094E4"), ("#D3E2FF", AZUL_REY), TEXTO),
     "Primary.TButton": ((AZUL_REY, "#1C43B8"), ("#3567E5", "#2655CD"), ("#17399E", "#14338E"), BLANCO),
+    "Soft.TButton": (("#C5D6FF", "#C5D6FF"), ("#B1C9FF", "#B1C9FF"), ("#9DBAFF", "#9DBAFF"), "#1439B8"),
     "Danger.TButton": (("#FFF7F7", "#EECACA"), ("#FFE2E5", "#DC8692"), ("#FACDD2", "#BF5264"), "#A12740"),
     "Link.TButton": ((BLANCO, BLANCO), ("#EAF1FF", "#EAF1FF"), ("#DBE7FF", "#DBE7FF"), AZUL_REY),
 }
@@ -53,10 +54,11 @@ def crear_estilos(root):
     fotogramas = {}
     for nombre, (normal, encima, pulsado, tinta) in PALETAS.items():
         principal = nombre == "Primary.TButton"
+        suave = nombre == "Soft.TButton"
         enlace = nombre == "Link.TButton"
         estilo.configure(nombre, padding=(5, 5) if enlace else (14, 8),
                          background=BLANCO if enlace else FONDO, foreground=tinta,
-                         font=(FUENTE, 10, "bold" if principal else "normal"),
+                         font=(FUENTE, 11 if suave else 10, "bold" if principal or suave else "normal"),
                          anchor="w" if enlace else "center", relief="flat", width=0)
         estilo.map(nombre, foreground=[("disabled", SECUNDARIO), ("!disabled", tinta)],
                    background=[], lightcolor=[], darkcolor=[], bordercolor=[])
@@ -67,6 +69,8 @@ def crear_estilos(root):
             color, borde = (mezclar(a, b, i/PASOS) for a, b in zip(normal, encima))
             elemento = "Forma." + variante
             foco = "#FFCA52" if principal else AZUL_REY
+            if suave:
+                foco = color
             estilo.element_create(elemento, "image", fondo(color, borde),
                                   ("disabled", inactivo), ("pressed", fondo(*pulsado)),
                                   ("focus", fondo(color, foco)), border=margen, padding=3,

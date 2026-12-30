@@ -1,9 +1,16 @@
-"""Reglas de jornada y medidas comparables entre propuestas de horario."""
+"""Reglas de jornada y métricas del horario."""
+import re
 from collections import defaultdict
 from datetime import timedelta
 
 
 MAX_HUECO = 2
+PATRON_MATEMATICA = r"^matem[áa]ticas? +(i{1,3}|[123])$"
+
+
+def es_matematica(fila):
+    nombre = (fila.get("nombre_asignatura") or "").strip().casefold()
+    return bool(re.match(PATRON_MATEMATICA, nombre))
 
 
 def exigir_jornadas(modelo, materias_dia):
@@ -19,6 +26,7 @@ def verificar_jornadas(filas):
         jornadas[f["id_seccion"], f["id_dia"]].append(f)
         totales[f["id_seccion"], f["id_materia"]] += 1
     for (seccion, _), clases in jornadas.items():
+        verificar_almuerzo(clases)
         clases.sort(key=lambda f: f["hora_inicio"])
         materias = defaultdict(int)
         for f in clases:
@@ -42,11 +50,48 @@ def verificar_jornadas(filas):
 
 TERRENO = {(timedelta(minutes=m), timedelta(minutes=m+45)) for m in (420, 465)}
 AVISO_DEFENSA = ("Defensa Integral requiere dos bloques consecutivos de terreno el martes o jueves "
-                 "de 07:00 a 08:30 y dos de teoría en otro día.")
+                 "de 07:00 a 08:30 y dos de teoría en otro día de lunes a viernes.")
 
 
 def es_defensa(fila):
     return fila.get("nombre_asignatura", "").strip().casefold().startswith("defensa integral")
+
+
+def solo_entre_semana(fila):
+    return es_defensa(fila) or es_matematica(fila)
+
+
+def leer_reparto(materia, texto):
+    """Devuelve las cantidades escritas, () para automático y None si no son válidas."""
+    if not texto:
+        return ()
+    if es_defensa(materia) or not re.fullmatch(r"[0-9]{1,2}(?:[+][0-9]{1,2}){0,5}", texto):
+        return None
+    partes = tuple(map(int, texto.split("+")))
+    if len(partes) > (5 if es_matematica(materia) else 6):
+        return None
+    if sum(partes) != materia["horas_semanales"] or any(n < 2 or n > 14 for n in partes):
+        return None
+    return partes
+
+
+def exigir_reparto(modelo, materia, cantidades):
+    clave = materia.get("reparto_bloques")
+    if not clave:
+        return
+    partes = leer_reparto(materia, clave)
+    if not partes or len(partes) > len(cantidades):
+        raise ValueError(f"{materia['codigo_grupo']} · {materia['nombre_asignatura']}. "
+                         f"Revisa el reparto {clave} y los días disponibles.")
+    # Cada sesión ocupa un día distinto. El motor decide el orden.
+    opciones = []
+    for bloques in partes:
+        dias = [modelo.NewBoolVar("") for _ in cantidades]
+        modelo.AddExactlyOne(dias)
+        opciones.append(dias)
+    for cantidad, sesiones in zip(cantidades, zip(*opciones)):
+        modelo.AddAtMostOne(sesiones)
+        modelo.Add(cantidad == sum(n * var for n, var in zip(partes, sesiones)))
 
 
 def exigir_defensa(modelo, materia, jornadas):
@@ -117,11 +162,13 @@ def rotular_defensa(filas):
                     f["nombre_clase"] = f"{f['nombre_asignatura']} ({parte})"
 
 
-def clave_bloque(fila):
-    return fila["id_seccion"], fila["id_materia"], fila["id_dia"], fila["id_bloque"]
+
 
 
 def verificar_continuidad(filas):
+    for fila in filas:
+        if fila["id_dia"] == 6 and solo_entre_semana(fila):
+            raise ValueError(f"{fila['nombre_asignatura']} solo puede programarse de lunes a viernes.")
     for _, terreno in sesiones_defensa(filas):
         if terreno is None:
             raise ValueError(AVISO_DEFENSA)
@@ -149,8 +196,49 @@ def exigir_continuidad(modelo, opciones):
     modelo.Add(sum(inicios) <= 1)
 
 
-def penalizar_huecos(modelo, conflictos, secciones, por_dia, unicos=None):
-    """Cuenta los bloques lectivos libres entre la primera y la última clase."""
+INICIO_ALMUERZO = 12 * 60 + 15
+FIN_ALMUERZO = INICIO_ALMUERZO + 90
+
+
+def minuto(franja):
+    hora = franja["hora_inicio"]
+    return hora.total_seconds() / 60 if isinstance(hora, timedelta) else hora
+
+
+def verificar_almuerzo(clases):
+    """Comprueba una sección en un solo día, incluidas las clases que no se movieron."""
+    horas = {minuto(f) for f in clases}
+    if (horas and min(horas) < INICIO_ALMUERZO and max(horas) >= FIN_ALMUERZO
+            and {INICIO_ALMUERZO, INICIO_ALMUERZO + 45} <= horas):
+        raise ValueError("Deja libre el almuerzo de 12:15 a 13:00 o de 13:00 a 13:45.")
+
+
+def exigir_almuerzo(modelo, orden, ocupacion, costos=None):
+    """Exige una pausa en jornadas mixtas y devuelve el descuento de un solo hueco."""
+    horas = [minuto(f) for f in orden]
+    if INICIO_ALMUERZO not in horas or INICIO_ALMUERZO + 45 not in horas:
+        return 0
+    inicio = horas.index(INICIO_ALMUERZO)
+    fin = horas.index(INICIO_ALMUERZO + 45)
+    if inicio == 0 or fin == len(orden) - 1:
+        return 0
+    manana = modelo.NewBoolVar("antes_del_almuerzo")
+    tarde = modelo.NewBoolVar("despues_del_almuerzo")
+    modelo.AddMaxEquality(manana, ocupacion[:inicio])
+    modelo.AddMaxEquality(tarde, ocupacion[fin+1:])
+    modelo.Add(manana + tarde + ocupacion[inicio] + ocupacion[fin] <= 3)
+    if costos is not None:
+        # Si la primera clase empieza a las 12:15, aún se prefiere una pausa.
+        sin_pausa = modelo.NewBoolVar("inicio_al_mediodia_sin_pausa")
+        modelo.Add(sin_pausa >= tarde + ocupacion[inicio] + ocupacion[fin] - 2)
+        costos.append(35 * sin_pausa)
+    pausa = modelo.NewBoolVar("pausa_almuerzo")
+    modelo.AddMinEquality(pausa, [manana, tarde])
+    return pausa
+
+
+def penalizar_jornada(modelo, conflictos, secciones, por_dia, unicos=None):
+    """Reserva el almuerzo sin ampliar el límite de dos bloques libres consecutivos."""
     costos = []
     for dia, franjas in por_dia.items():
         orden = sorted(franjas, key=lambda f: f["hora_inicio"])
@@ -171,9 +259,10 @@ def penalizar_huecos(modelo, conflictos, secciones, por_dia, unicos=None):
                                orden[min(i,j)]["hora_fin"] == orden[max(i,j)]["hora_inicio"]]
                     for clase in unicos.get((seccion, dia, orden[i]["id_bloque"]), ()):
                         modelo.Add(clase <= sum(vecinos))
+            pausa = exigir_almuerzo(modelo, orden, ocupacion, costos)
             huecos = modelo.NewIntVar(0, n, "huecos")
-            modelo.Add(huecos >= ultimo - primero + 1 - sum(ocupacion))
-            costos.append(huecos)
+            modelo.Add(huecos >= ultimo - primero + 1 - sum(ocupacion) - pausa)
+            costos.append(35 * huecos)
     return sum(costos)
 
 
@@ -187,6 +276,8 @@ def indicadores(filas, franjas):
         por_dia[franja["id_dia"]].append(franja)
     indice = {(dia, f["id_bloque"]): i for dia, opciones in por_dia.items()
               for i, f in enumerate(sorted(opciones, key=lambda b: b["hora_inicio"]))}
+    almuerzo = {dia: {f["id_bloque"] for f in opciones if minuto(f) in (INICIO_ALMUERZO, INICIO_ALMUERZO + 45)}
+                for dia, opciones in por_dia.items()}
     grupos = defaultdict(list)
     for f in filas:
         grupos[f["id_seccion"], f["id_dia"]].append(f)
@@ -194,6 +285,9 @@ def indicadores(filas, franjas):
     for (_, dia), bloques in grupos.items():
         bloques.sort(key=lambda f: f["hora_inicio"])
         huecos += indice[dia, bloques[-1]["id_bloque"]] - indice[dia, bloques[0]["id_bloque"]] + 1 - len(bloques)
+        if (minuto(bloques[0]) < INICIO_ALMUERZO and minuto(bloques[-1]) >= FIN_ALMUERZO
+                and almuerzo[dia].difference(f["id_bloque"] for f in bloques)):
+            huecos -= 1
         cambios += sum(a["id_espacio"] != b["id_espacio"] and a["hora_fin"] == b["hora_inicio"]
                        and None not in (a["id_espacio"], b["id_espacio"])
                        for a, b in zip(bloques, bloques[1:]))

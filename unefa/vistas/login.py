@@ -1,12 +1,13 @@
 """Pantalla de acceso al sistema de horarios UNEFA."""
 
 import tkinter as tk
-from tkinter import messagebox, ttk
+from tkinter import ttk
 
 from mysql.connector import Error
 
 from unefa import credenciales
 from unefa.conexion import autenticar
+from unefa.vistas.interfaz import advertir, mostrar_guardado
 from unefa.vistas.interfaz import (AZUL_CLARO, AZUL_OSCURO, AZUL_REY, BLANCO, BORDE, DORADO, FUENTE,
                       LEMA, SECUNDARIO, TEXTO, animar_entrada, configurar_tema, escudo, fondo_institucional,
                       informar_error, interruptor)
@@ -106,23 +107,23 @@ def vista_login(root, abrir):
         try:
             credenciales.olvidar()
         except OSError:
-            mensaje.configure(text="Windows no pudo eliminar la cuenta guardada. Inténtalo de nuevo.")
+            advertir("Credenciales", "Windows no pudo eliminar la cuenta guardada. Inténtalo de nuevo.", parent=root)
             return
         usuario_guardado = None
         escribir_clave()
         nombre_cuenta.set("")
         recordar.set(False)
         eliminar.pack_forget()
-        mensaje.configure(text="Se eliminaron las credenciales guardadas en esta PC.")
         cuenta.focus_set()
+        mostrar_guardado(root, titulo="Credenciales eliminadas")
 
     def ingresar(_=None):
         nonlocal clave_guardada
         nombre_usuario = cuenta.get().strip()
         contrasena = clave_guardada if clave_guardada is not None else clave.get()
         if not nombre_usuario or not contrasena:
-            mensaje.config(text="Completa tu usuario y contraseña.")
-            (cuenta if not nombre_usuario else clave).focus_set()
+            advertir("Datos incompletos", "Completa tu usuario y contraseña.",
+                     parent=cuenta if not nombre_usuario else clave)
             return
         try:
             usuario = autenticar(nombre_usuario, contrasena)
@@ -130,19 +131,25 @@ def vista_login(root, abrir):
             informar_error(root, error)
             return
         if usuario:
+            resultado = None
             try:
                 if recordar.get() and clave_guardada is None:
                     credenciales.guardar(usuario.nombre, contrasena)
+                    resultado = "Credenciales guardadas"
                 elif not recordar.get() and usuario_guardado == usuario.nombre:
                     credenciales.olvidar()
+                    resultado = "Credenciales eliminadas"
             except OSError:
-                messagebox.showwarning("Credenciales", "Windows no pudo actualizar las credenciales guardadas. "
-                                       "El inicio de sesión continuará.", parent=root)
+                resultado = "error"
             clave_guardada = None
             abrir(root, usuario)
+            if resultado == "error":
+                advertir("Credenciales", "Windows no pudo actualizar las credenciales guardadas.", parent=root)
+            elif resultado:
+                mostrar_guardado(root, titulo=resultado)
         else:
             cambiar_clave()
-            mensaje.config(text="Usuario o contraseña incorrectos, o cuenta inactiva.")
+            advertir("No se pudo iniciar sesión", "Usuario o contraseña incorrectos, o cuenta inactiva.", parent=clave)
 
     ttk.Button(guardada, text="Escribir otra", style="Link.TButton", command=cambiar_clave).pack(side="right")
     entrar = ttk.Button(tarjeta, text="Entrar", style="Primary.TButton", command=ingresar)

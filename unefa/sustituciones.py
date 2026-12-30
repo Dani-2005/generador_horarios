@@ -5,8 +5,10 @@ from datetime import date, timedelta
 
 from ortools.sat.python import cp_model
 
+from unefa.asignacion_aulas import ASIGNADOS
 from unefa.conexion import transaccion
-from unefa.distribucion import TERRENO, consolidar_terreno, exigir_continuidad, exigir_defensa, verificar_continuidad
+from unefa.distribucion import exigir_almuerzo, verificar_almuerzo
+from unefa.distribucion import TERRENO, consolidar_terreno, solo_entre_semana, exigir_continuidad, exigir_defensa, verificar_continuidad
 from unefa.horarios import _bloquear_periodo, se_solapan
 from unefa.vigencias import bloques, carga_externa, cortes, filas, limites
 
@@ -114,9 +116,7 @@ def cargar(ctx, solicitud, cursor=None):
         """SELECT id_docente,id_dia,id_bloque FROM disponibilidad_docentes
            WHERE id_periodo=%s AND esta_disponible=1""", (ctx.periodo,))}
     aulas = {a["id_espacio"]: a for a in filas(cursor,
-        """SELECT id_espacio,planta,nombre_ubicacion,tipo_espacio FROM espacios
-           JOIN estatus_espacios USING(id_estatus_espacio)
-           WHERE estatus='Activo' AND TRIM(tipo_espacio) NOT IN ('Ambiente','Referencia SICEU')""", ())}
+        "SELECT id_espacio,planta,nombre_ubicacion,tipo_espacio " + ASIGNADOS, (ctx.carrera, ctx.periodo))}
     franjas = {(b["id_dia"], b["id_bloque"]): b for b in filas(cursor,
         """SELECT id_dia,nombre_dia,id_bloque,b.hora_inicio,b.hora_fin FROM dias_semana
            CROSS JOIN bloques_horas b JOIN turnos_academicos t USING(id_turno)
@@ -154,6 +154,8 @@ class Escenario:
                    for tramo in self.tramos)
 
     def permitido(self, docente, f, dia, bloque, aula):
+        if dia == 6 and solo_entre_semana(f):
+            return False
         if f.get("terreno"):
             b = self.franjas[dia, bloque]
             if aula is not None or dia not in (2, 4) or (b["hora_inicio"], b["hora_fin"]) not in TERRENO:
@@ -245,6 +247,9 @@ class Escenario:
                 if len(carga[docente]) > self.docentes[docente]["carga"]:
                     raise ValueError("La sustitución supera la carga semanal disponible.")
             verificar_continuidad(cursos)
+            for (tipo, seccion, _), clases in agenda.items():
+                if tipo == "sección" and any(i in cambios for i, _, _ in clases):
+                    verificar_almuerzo([franja for _, franja, _ in clases])
             if any(laboratorios[grupo(f)] < f["horas_laboratorio"] for f in cursos):
                 raise ValueError("La propuesta no conserva las horas de laboratorio.")
 
@@ -338,6 +343,18 @@ class Escenario:
                 if otras:
                     modelo.Add(sum(variables) + sum(otras) <= 1)
         cursos = {grupo(self.propios[i]): self.propios[i] for i in movibles}
+        por_dia = defaultdict(list)
+        for (dia, bloque), franja in self.franjas.items():
+            por_dia[dia].append(franja)
+        for dia, franjas in por_dia.items():
+            franjas.sort(key=lambda f: f["hora_inicio"])
+            for seccion in {self.propios[i]["id_seccion"] for i in movibles}:
+                for tramo in self.tramos:
+                    fijos = {f["id_bloque"] for f in tramo if f["id_seccion"] == seccion
+                             and f["id_dia"] == dia and f["id_celda"] not in movibles}
+                    usos = [sum(ocupacion.get(("seccion", seccion, dia, f["id_bloque"]), ()))
+                            + int(f["id_bloque"] in fijos) for f in franjas]
+                    exigir_almuerzo(modelo, franjas, usos)
         for curso, materia in cursos.items():
             horas = materia["horas_laboratorio"]
             laboratorio = [v for i, alternativas in opciones.items() if grupo(self.propios[i]) == curso

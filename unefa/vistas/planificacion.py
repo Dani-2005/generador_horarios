@@ -1,11 +1,13 @@
 """Planificación de secciones, asignaciones y disponibilidad por período."""
 
 from dataclasses import dataclass
-from tkinter import BooleanVar, messagebox, ttk
+from tkinter import BooleanVar, ttk
 
 from mysql.connector import Error
 
 from unefa.conexion import consultar, transaccion
+from unefa.secciones import completar_materias
+from unefa.vistas.interfaz import advertir, mostrar_guardado
 from unefa.vistas.interfaz import dialogo, informar_error, opciones
 
 
@@ -16,12 +18,12 @@ def verificar_migracion():
              ((column_name = 'id_periodo' AND table_name = 'secciones')
               OR (column_name = 'planta' AND table_name = 'espacios')
               OR (column_name IN ('requiere_planta_baja','carga_base') AND table_name = 'docentes')
-              OR (column_name = 'id_aula_obligatoria' AND table_name = 'materia_seccion')
+              OR (column_name IN ('id_aula_obligatoria','reparto_bloques') AND table_name = 'materia_seccion')
               OR (column_name = 'id_horario_maestro' AND table_name = 'variaciones_docentes')
               OR (column_name = 'id_celda' AND table_name = 'variacion_bloques')
               OR (column_name = 'id_celda' AND table_name = 'bloques_solo_siceu'))""",
     )
-    if filas[0]["total"] != 8:
+    if filas[0]["total"] != 9:
         raise ValueError("Actualiza la base con base_de_datos/sistema_horarios_unefa.sql para habilitar la planificación.")
 
 
@@ -97,7 +99,7 @@ def copiar_planificacion(contexto, origen, copiar_disponibilidad=False):
             )
             destino = cursor.lastrowid
             cursor.execute(
-                """SELECT ms.id_materia, ms.id_docente, ms.id_aula_obligatoria,
+                """SELECT ms.id_materia, ms.id_docente, ms.id_aula_obligatoria, ms.reparto_bloques,
                           CASE WHEN dm.id_materia IS NOT NULL
                                  AND d.aprobado_desarrollo_docente = 1 AND e.estatus = 'Activo'
                                THEN ms.id_docente END AS docente_vigente
@@ -111,13 +113,14 @@ def copiar_planificacion(contexto, origen, copiar_disponibilidad=False):
             asignaciones = cursor.fetchall()
             if asignaciones:
                 cursor.executemany(
-                    """INSERT INTO materia_seccion (id_seccion, id_materia, id_docente, id_aula_obligatoria)
-                       VALUES (%s, %s, %s, %s)""",
-                    [(destino, a["id_materia"], a["docente_vigente"], a["id_aula_obligatoria"])
+                    """INSERT INTO materia_seccion (id_seccion, id_materia, id_docente, id_aula_obligatoria, reparto_bloques)
+                       VALUES (%s, %s, %s, %s, %s)""",
+                    [(destino, a["id_materia"], a["docente_vigente"], a["id_aula_obligatoria"], a["reparto_bloques"])
                      for a in asignaciones],
                 )
             copiadas += 1
             materias += len(asignaciones)
+            completar_materias(cursor, s["id_semestre"], destino)
             preferencias_omitidas += sum(a["id_docente"] is not None and a["docente_vigente"] is None
                                          for a in asignaciones)
             codigos.add(codigo)
@@ -136,6 +139,20 @@ def copiar_planificacion(contexto, origen, copiar_disponibilidad=False):
                 (contexto.periodo, origen, contexto.carrera),
             )
             bloques = cursor.rowcount
+            cursor.execute(
+                """SELECT dd.id_docente FROM disponibilidad_docentes dd
+                   JOIN docentes d USING(id_docente) JOIN tipos_dedicacion t USING(id_dedicacion)
+                   WHERE dd.id_periodo=%s AND dd.esta_disponible=1 AND EXISTS (
+                       SELECT 1 FROM disponibilidad_docentes origen
+                       JOIN docentes_materias dm USING(id_docente) JOIN materias m USING(id_materia)
+                       JOIN semestres s USING(id_semestre)
+                       WHERE origen.id_docente=dd.id_docente AND origen.id_periodo=%s AND s.id_carrera=%s)
+                   GROUP BY dd.id_docente, t.horas_maximas HAVING COUNT(*) > t.horas_maximas LIMIT 1""",
+                (contexto.periodo, origen, contexto.carrera),
+            )
+            if cursor.fetchone():
+                raise ValueError("La copia superaría el máximo semanal de disponibilidad de un docente. "
+                                 "Revisa los bloques o copia sin disponibilidad.")
         return CopiaPlanificacion(copiadas, len(secciones) - copiadas, materias, preferencias_omitidas, bloques)
 
 
@@ -148,7 +165,7 @@ def abrir_copia(padre, contexto, recargar):
            ORDER BY p.fecha_inicio DESC""", (contexto.carrera, contexto.periodo),
     )
     if not fuentes:
-        messagebox.showinfo("Copiar planificación", "Todavía no hay una planificación anterior para esta carrera.",
+        advertir("Copiar planificación", "Todavía no hay una planificación anterior para esta carrera.",
                             parent=padre)
         return
     ventana, cuerpo = dialogo(padre, "Copiar planificación a este período")
@@ -174,9 +191,9 @@ def abrir_copia(padre, contexto, recargar):
         except (Error, ValueError) as error:
             informar_error(ventana, error)
             return
-        messagebox.showinfo("Planificación copiada", resultado.resumen(), parent=ventana)
         ventana.destroy()
         recargar()
+        mostrar_guardado(padre, titulo="Planificación copiada", mensaje=resultado.resumen())
 
     combo.bind("<<ComboboxSelected>>", elegir)
     elegir()

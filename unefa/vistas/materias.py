@@ -1,10 +1,11 @@
 from dataclasses import replace
-from tkinter import messagebox, ttk
+from tkinter import ttk
 
 from mysql.connector import Error
 
 from unefa.conexion import consultar
 from unefa.vistas.catalogos import Campo, Catalogo, vista_catalogo
+from unefa.vistas.interfaz import confirmar_accion, mostrar_guardado
 from unefa.vistas.interfaz import informar_error
 from unefa.pensum_sistemas import cargar_pensum_sistemas
 
@@ -46,7 +47,7 @@ def vista_materias(padre, contexto, recargar=None):
         barra.pack(fill="x", pady=(0, 10))
 
         def cargar_plan():
-            confirma = messagebox.askyesno(
+            confirma = confirmar_accion(
                 "Pensum diurno 2010",
                 "¿Cargar las 59 asignaturas de Sistemas, incluidas las dos actividades complementarias y las cuatro electivas, "
                 "junto con la referencia del Trabajo Especial de Grado?",
@@ -59,8 +60,8 @@ def vista_materias(padre, contexto, recargar=None):
             except (Error, OSError, ValueError) as error:
                 informar_error(padre, error)
                 return
-            messagebox.showinfo("Pensum de Sistemas", resultado.resumen(), parent=padre)
             recargar()
+            mostrar_guardado(padre, mensaje=resultado.resumen())
 
         ttk.Button(barra, text="Cargar pensum de Sistemas", style="Primary.TButton", command=cargar_plan).pack(side="right")
     sistemas = consultar("SELECT 1 FROM carreras WHERE id_carrera=%s AND codigo_carrera='SIS'", (contexto.carrera,))

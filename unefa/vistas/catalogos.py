@@ -3,11 +3,15 @@
 from dataclasses import dataclass
 from datetime import date
 import tkinter as tk
-from tkinter import messagebox, ttk
+from tkinter import ttk
 
 from mysql.connector import Error
 
+from unefa.asignacion_aulas import ASIGNADOS, exigir_espacio
 from unefa.conexion import consultar, escribir, transaccion
+from unefa.secciones import completar_materias
+from unefa.vistas.calendario import campo_fecha
+from unefa.vistas.interfaz import confirmar_accion, mostrar_guardado
 from unefa.vistas.interfaz import avisar_seleccion, dialogo, informar_error, interruptor, llenar, opciones, tabla, titulo
 from unefa.vistas.planificacion import seccion_del_periodo
 
@@ -44,7 +48,7 @@ FUENTES = {
     "estatus_docente": "SELECT id_estatus_docente, estatus FROM estatus_docentes ORDER BY id_estatus_docente",
     "estatus_espacio": "SELECT id_estatus_espacio, estatus FROM estatus_espacios ORDER BY id_estatus_espacio",
     "estatus_seccion": "SELECT id_estatus_seccion, estatus FROM estatus_secciones ORDER BY id_estatus_seccion",
-    "espacio": "SELECT id_espacio, CONCAT(codigo_aula, ' · ', nombre_ubicacion) FROM espacios ORDER BY codigo_aula",
+    "espacio": "SELECT id_espacio, CONCAT(codigo_aula, ' · ', nombre_ubicacion) " + ASIGNADOS + " ORDER BY codigo_aula",
     "semestre": "SELECT id_semestre, CONCAT(numero_semestre, '.º semestre') "
                 "FROM semestres WHERE id_carrera = %s ORDER BY numero_semestre",
     "carrera": "SELECT id_carrera, nombre_carrera FROM carreras ORDER BY nombre_carrera",
@@ -130,8 +134,8 @@ def vista_catalogo(padre, contexto, catalogo, acciones=None, mostrar_titulo=True
 
     def eliminar():
         pk = seleccionado()
-        if pk is None or not messagebox.askyesno(
-            "Eliminar registro", "¿Deseas eliminar el registro seleccionado?", parent=padre,
+        if pk is None or not confirmar_accion(
+            "Eliminar registro", "¿Deseas eliminar el registro seleccionado?", parent=padre, eliminar=True,
         ):
             return
         try:
@@ -144,6 +148,7 @@ def vista_catalogo(padre, contexto, catalogo, acciones=None, mostrar_titulo=True
                         raise ValueError("El registro pertenece a un horario guardado. Puedes cambiar su estatus.")
                 cursor.execute(f"DELETE FROM {catalogo.tabla} WHERE {catalogo.pk} = %s", (pk,))
             cargar()
+            mostrar_guardado(padre, titulo="Registro eliminado")
         except (Error, ValueError) as error:
             informar_error(padre, error)
 
@@ -152,6 +157,7 @@ def vista_catalogo(padre, contexto, catalogo, acciones=None, mostrar_titulo=True
         nombre = actual.get("codigo_grupo", "registro")
         ventana, cuerpo = dialogo(padre, f"Editar {nombre}" if pk else "Nuevo registro")
         variables = []
+        inicio = None
         cuerpo.columnconfigure(1, weight=1)
         try:
             for indice, campo in enumerate(catalogo.campos):
@@ -161,12 +167,18 @@ def vista_catalogo(padre, contexto, catalogo, acciones=None, mostrar_titulo=True
                 mapa = None
                 if campo.fuente:
                     parametros = (contexto.carrera,) if campo.fuente == "semestre" else ()
+                    if campo.fuente == "espacio":
+                        parametros = (contexto.carrera, contexto.periodo)
                     widget = ttk.Combobox(cuerpo, textvariable=variable, state="readonly", width=32)
                     mapa = opciones(widget, pares(FUENTES[campo.fuente], parametros), valor,
                                     "Sin asignar" if campo.opcional else None)
                 elif campo.tipo == "bool":
                     variable = tk.BooleanVar(master=cuerpo, value=bool(valor))
                     widget = interruptor(cuerpo, variable, ajustes=ajustes)
+                elif campo.tipo == "fecha":
+                    widget = campo_fecha(cuerpo, variable, inicio)
+                    if campo.clave == "fecha_inicio":
+                        inicio = variable
                 else:
                     widget = ttk.Entry(cuerpo, textvariable=variable, width=35)
                 widget.grid(row=indice, column=1, sticky="w" if campo.tipo == "bool" else "ew", pady=4)
@@ -194,6 +206,8 @@ def vista_catalogo(padre, contexto, catalogo, acciones=None, mostrar_titulo=True
                     if valor in ("", None) and not campo.opcional:
                         raise ValueError(f"Completa el campo «{campo.etiqueta}».")
                     datos[campo.clave] = None if valor == "" else valor
+                if catalogo.tabla == "periodos_academicos" and datos["fecha_fin"] <= datos["fecha_inicio"]:
+                    raise ValueError("La fecha de fin debe ser posterior al inicio del período.")
                 if catalogo.tabla == "semestres":
                     datos["id_carrera"] = contexto.carrera
                 if catalogo.tabla == "docentes":
@@ -210,17 +224,26 @@ def vista_catalogo(padre, contexto, catalogo, acciones=None, mostrar_titulo=True
                         datos["id_periodo"] = contexto.periodo
                     marcas = ", ".join(["%s"] * len(datos))
                     with transaccion() as cursor:
+                        if catalogo.tabla == "secciones":
+                            exigir_espacio(cursor, contexto, datos.get("id_espacio"))
                         cursor.execute(f"INSERT INTO {catalogo.tabla} ({', '.join(datos)}) VALUES ({marcas})",
                                        tuple(datos.values()))
+                        if catalogo.tabla == "materias":
+                            completar_materias(cursor, datos["id_semestre"])
                         if contexto.carrera and catalogo.tabla == "espacios":
                             cursor.execute("INSERT INTO responsables_espacios (id_espacio, id_carrera) VALUES (%s, %s)",
                                            (cursor.lastrowid, contexto.carrera))
                 else:
                     cambios = ", ".join(f"{nombre} = %s" for nombre in datos)
                     sql = f"UPDATE {catalogo.tabla} SET {cambios} WHERE {catalogo.pk} = %s"
-                    if catalogo.por_periodo:
+                    if catalogo.tabla == "materias":
+                        with transaccion() as cursor:
+                            cursor.execute(sql, (*datos.values(), pk))
+                            completar_materias(cursor, datos["id_semestre"])
+                    elif catalogo.por_periodo:
                         with transaccion() as cursor:
                             seccion_del_periodo(cursor, contexto, pk)
+                            exigir_espacio(cursor, contexto, datos.get("id_espacio"))
                             cursor.execute(sql, (*datos.values(), pk))
                     elif not contexto.usuario.administrador and catalogo.tabla in ("docentes", "espacios"):
                         with transaccion() as cursor:
@@ -240,6 +263,7 @@ def vista_catalogo(padre, contexto, catalogo, acciones=None, mostrar_titulo=True
                         escribir(sql, (*datos.values(), pk))
                 ventana.destroy()
                 cargar()
+                mostrar_guardado(padre)
             except (Error, ValueError) as error:
                 informar_error(ventana if ventana.winfo_exists() else padre, error)
 
@@ -281,8 +305,8 @@ SEMESTRES = Catalogo(
 )
 PERIODOS = Catalogo(
     "Períodos académicos", "periodos_academicos", "id_periodo",
-    (Campo("nombre_periodo", "Período"), Campo("fecha_inicio", "Inicio (AAAA-MM-DD)", "fecha"),
-     Campo("fecha_fin", "Fin (AAAA-MM-DD)", "fecha")),
+    (Campo("nombre_periodo", "Período"), Campo("fecha_inicio", "Inicio", "fecha"),
+     Campo("fecha_fin", "Fin", "fecha")),
     (("nombre_periodo", "Período", 220), ("fecha_inicio", "Inicio", 140), ("fecha_fin", "Fin", 140)),
     "SELECT * FROM periodos_academicos ORDER BY fecha_inicio DESC, nombre_periodo",
 )

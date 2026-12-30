@@ -67,7 +67,7 @@ class PermisosTest(unittest.TestCase):
     def test_admin_necesita_seleccion_para_escribir(self):
         for ctx in (Contexto(self.admin, None, 7), Contexto(self.admin, 1, None)):
             with self.assertRaisesRegex(ValueError, "Selecciona"):
-                crear_secciones(ctx, 3, [("03S-2630-D1", "D1")], True)
+                crear_secciones(ctx, 3, [("03S-2630-D1", "D1")])
             with self.assertRaisesRegex(ValueError, "Selecciona"):
                 copiar_planificacion(ctx, 2)
             with self.assertRaisesRegex(ValueError, "Selecciona"):
@@ -79,7 +79,10 @@ class PermisosTest(unittest.TestCase):
         cursor.fetchone.return_value = dict(numero_semestre=3, codigo_carrera="SIS",
                                            id_turno=1, id_estatus_seccion=1)
         cursor.fetchall.return_value = []
-        crear_secciones(Contexto(self.admin, 2, 7), 13, [("03S-2630-D1", "D1")], False)
+        cursor.lastrowid = 25
+        crear_secciones(Contexto(self.admin, 2, 7), 13, [("03S-2630-D1", "D1")])
         consultas = cursor.execute.call_args_list
         self.assertEqual(consultas[0].args[1], (13, 2))
-        self.assertEqual(consultas[-1].args[1], ("03S-2630-D1", "D1", 13, 7, 1, 1))
+        self.assertEqual(consultas[-2].args[1], ("03S-2630-D1", "D1", 13, 7, 1, 1))
+        self.assertIn("INSERT INTO materia_seccion", consultas[-1].args[0])
+        self.assertEqual(consultas[-1].args[1], (13, 25, 25))

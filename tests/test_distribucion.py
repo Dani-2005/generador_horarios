@@ -2,8 +2,8 @@ import unittest
 from unittest.mock import patch
 from datetime import timedelta
 
-from unefa.distribucion import clave_bloque, indicadores, rotular_defensa, verificar_continuidad
-from unefa.vistas.generar_horario import SinAlternativa, optimizar
+from unefa.distribucion import indicadores, rotular_defensa, verificar_continuidad
+from unefa.vistas.generar_horario import cp_model, optimizar, vista_previa
 from unefa.vigencias import carga_externa
 
 
@@ -21,12 +21,35 @@ class DistribucionTest(unittest.TestCase):
                         for i, t in enumerate([420, 465, 510, 555, 780, 825, 870])]
         self.disponibles = list(range(1, 8))
 
-    def generar(self, anteriores=()):
+    def test_reintenta_solo_si_se_agota_el_tiempo(self):
+        for estado, intentos in ((cp_model.UNKNOWN, 2), (cp_model.INFEASIBLE, 1)):
+            with self.subTest(estado=estado), patch.object(
+                cp_model.CpSolver, "Solve", side_effect=[estado, cp_model.INFEASIBLE]
+            ) as resolver:
+                with self.assertRaisesRegex(ValueError, "solución compatible"):
+                    self.generar()
+                self.assertEqual(resolver.call_count, intentos)
+
+    def generar(self):
         disponibles = [dict(id_docente=1, id_dia=1, id_bloque=i) for i in self.disponibles]
-        filas, _ = optimizar(self.plan, self.docentes, self.aulas, self.franjas, disponibles, [],
-                             anteriores=anteriores)
+        filas, _ = optimizar(self.plan, self.docentes, self.aulas, self.franjas, disponibles, [])
         verificar_continuidad(filas)
         return filas
+
+    def test_referencia_incompatible_vuelve_a_buscar(self):
+        disponibles = [dict(id_docente=1, id_dia=1, id_bloque=i) for i in (2, 3, 4)]
+        referencia = {(1, 1, 1, i): 1 for i in (1, 2, 3)}
+        filas, _ = optimizar(self.plan, self.docentes, self.aulas, self.franjas,
+                             disponibles, [], referencia=referencia)
+        self.assertEqual({f["id_bloque"] for f in filas}, {2, 3, 4})
+
+    def test_referencia_valida_respeta_aula_obligatoria(self):
+        disponibles = [dict(id_docente=1, id_dia=1, id_bloque=i) for i in self.disponibles]
+        referencia = {(1, 1, 1, i): 2 for i in (2, 3, 4)}
+        self.plan[0]["id_aula_obligatoria"] = 2
+        filas, _ = optimizar(self.plan, self.docentes, self.aulas, self.franjas,
+                             disponibles, [], referencia=referencia)
+        self.assertEqual({(f["id_bloque"], f["id_espacio"]) for f in filas}, {(2, 2), (3, 2), (4, 2)})
 
     def test_no_reparte_una_materia_entre_dos_docentes(self):
         self.docentes.append(dict(self.docentes[0], id_docente=2))
@@ -38,11 +61,11 @@ class DistribucionTest(unittest.TestCase):
         filas, _ = optimizar(self.plan, self.docentes, self.aulas, self.franjas, disponibles, [])
         self.assertEqual({f["id_docente"] for f in filas}, {1})
 
-    def defensa(self, dia, inicio=420):
+    def defensa(self, dia, inicio=420, dia_teoria=1):
         self.plan[0].update(nombre_asignatura="Defensa Integral de la Nación VIII", horas_semanales=4)
         franjas = [dict(id_dia=d, id_bloque=i+1, id_turno=1, numero_bloque=i+1,
                         hora_inicio=timedelta(minutes=m), hora_fin=timedelta(minutes=m+45))
-                   for d, base in [(1, 510), (dia, inicio)]
+                   for d, base in [(dia_teoria, 510), (dia, inicio)]
                    for i, m in enumerate((base, base+45))]
         disponibles = [dict(f, id_docente=1) for f in franjas]
         return optimizar(self.plan, self.docentes, self.aulas, franjas, disponibles, [])[0]
@@ -56,6 +79,16 @@ class DistribucionTest(unittest.TestCase):
             for f in filas:
                 parte = "(terreno)" if f["id_dia"] == dia else "(teoría)"
                 self.assertTrue(f["nombre_clase"].endswith(parte))
+
+    def test_defensa_no_admite_teoria_el_sabado(self):
+        with self.assertRaisesRegex(ValueError, "suficientes bloques"):
+            self.defensa(2, dia_teoria=6)
+        filas = self.defensa(4, dia_teoria=5)
+        for f in filas:
+            if not f["terreno"]:
+                f["id_dia"] = 6
+        with self.assertRaisesRegex(ValueError, "lunes a viernes"):
+            verificar_continuidad(filas)
 
     def test_defensa_sin_franja_valida(self):
         for dia, inicio in ((3, 420), (2, 465)):
@@ -108,6 +141,20 @@ class DistribucionTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "terreno"):
             verificar_continuidad(filas)
 
+    def test_matematica_solo_entre_semana(self):
+        sabado = [dict(f, id_dia=6) for f in self.franjas[:3]]
+        disponibles = [dict(id_docente=1, id_dia=6, id_bloque=i) for i in (1, 2, 3)]
+        for nombre in ("Matemática I", "MATEMATICA II", "Matemática III"):
+            self.plan[0]["nombre_asignatura"] = nombre
+            with self.assertRaisesRegex(ValueError, "suficientes bloques"):
+                optimizar(self.plan, self.docentes, self.aulas, sabado, disponibles, [])
+            with self.assertRaisesRegex(ValueError, "lunes a viernes"):
+                verificar_continuidad([dict(self.plan[0], id_dia=6)])
+        self.plan[0]["nombre_asignatura"] = "Lógica Matemática"
+        filas, _ = optimizar(self.plan, self.docentes, self.aulas, sabado, disponibles, [])
+        self.assertEqual(len(filas), 3)
+        verificar_continuidad(filas)
+
     def test_tres_bloques_seguidos_por_la_manana(self):
         self.disponibles.remove(4)
         self.assertEqual([f["id_bloque"] for f in self.generar()], [1, 2, 3])
@@ -132,10 +179,11 @@ class DistribucionTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "planta baja"):
             self.generar()
 
-    def test_alternativas_distintas_y_agotamiento(self):
-        anteriores = []
-        for _ in range(3):
-            anteriores.append(self.generar(anteriores))
-        self.assertEqual(len({frozenset(map(clave_bloque, filas)) for filas in anteriores}), 3)
-        with self.assertRaises(SinAlternativa):
-            self.generar(anteriores)
+    def test_vista_previa_del_horario_por_seccion(self):
+        filas = self.generar()
+        self.docentes[0]["docente"] = "Prueba"
+        for aula in self.aulas:
+            aula["nombre_ubicacion"] = "Aula"
+        detalle = vista_previa(filas, (self.plan, self.docentes, self.aulas))
+        self.assertEqual(list(detalle), ["01S-2630-D1"])
+        self.assertEqual(len(detalle["01S-2630-D1"]), 3)

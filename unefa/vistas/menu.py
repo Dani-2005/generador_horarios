@@ -14,9 +14,9 @@ GRUPOS = (
     ("Gestión académica", (("Carreras", "\ue7be"), ("Períodos académicos", "\ue787"),
                            ("Semestres", "\ue8f1"), ("Pensum", "\ue736"), ("Secciones", "\ue902"))),
     ("Gestión docente", (("Docentes", "\ue77b"), ("Asignación de materias", "\ue8a5"),
-                         ("Disponibilidad", "\ue823"), ("Carga académica", "\ue9d9"),
+                         ("Disponibilidad y carga", "\ue823"),
                          ("Sustituciones docentes", "\ue8ab"))),
-    ("Infraestructura", (("Aulas y laboratorios", "\ue707"),)),
+    ("Infraestructura", (("Aulas y laboratorios", "\ue707"), ("Asignación de aulas", "\ue8a5"))),
     ("Planificación", (("Validación de datos", "\ue73e"),
                        ("Generar horarios", "\ue945"), ("Horarios generados", "\ue787"))),
     ("Reportes", (("Por sección", "\ue902"), ("Por docente", "\ue77b"), ("Por aula", "\ue707"))),
@@ -51,7 +51,7 @@ def crear_menu(lateral, vistas, navegar, ajustes):
             menu.after_cancel(pendiente)
             pendiente = None
 
-    def desplegar(grupo, animar=True):
+    def desplegar(grupo):
         nonlocal expandida
         if grupo == expandida:
             return
@@ -76,7 +76,7 @@ def crear_menu(lateral, vistas, navegar, ajustes):
             inicio = marco.winfo_reqheight() if marco.winfo_manager() else 0
             if not abierto and not inicio:
                 continue
-            if animar and ajustes["animaciones"]:
+            if ajustes["animaciones"]:
                 # El marco recorta el contenido sin comprimir los botones.
                 marco.grid_propagate(False)
                 cambios.append((marco, inicio, panel.winfo_reqheight() if abierto else 0))
@@ -138,7 +138,8 @@ def crear_menu(lateral, vistas, navegar, ajustes):
         bloque = tk.Frame(menu, bg=AZUL_OSCURO)
         bloque.pack(fill="x", pady=2)
         if grupo != "Inicio":
-            cabecera = tk.Button(bloque, font=(FUENTE, 10, "bold"), padx=14, pady=7, **estilo,
+            cabecera = tk.Button(bloque, text="▸   " + grupo, fg="#C3D1EF",
+                                 font=(FUENTE, 10, "bold"), padx=14, pady=7, **estilo,
                                  command=lambda g=grupo: desplegar(None if expandida == g else g))
             cabecera.pack(fill="x")
             cabeceras[grupo] = cabecera
@@ -160,5 +161,4 @@ def crear_menu(lateral, vistas, navegar, ajustes):
     for control in (lista, menu, *menu.winfo_children(), *cabeceras.values(), *paneles.values(),
                     *(boton for boton, _ in botones.values())):
         control.bind("<MouseWheel>", desplazar)
-    desplegar("Gestión académica", animar=False)
     return seleccionar

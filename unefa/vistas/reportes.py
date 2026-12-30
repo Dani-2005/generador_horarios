@@ -1,7 +1,7 @@
 """Vista previa y descarga de horarios publicados."""
 
 import csv
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, ttk
 from xml.sax.saxutils import escape
 
 from reportlab.lib import colors
@@ -11,6 +11,7 @@ from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, Tabl
 
 from unefa.horarios import celdas, versiones
 from unefa.vistas.vigencia import SelectorFecha
+from unefa.vistas.interfaz import mostrar_guardado
 from unefa.vistas.interfaz import AZUL_OSCURO, AZUL_CLARO, informar_error, llenar, opciones, tabla, titulo
 from unefa.vistas.visor_horarios import VISTAS, hora
 from unefa.vistas.planificacion import verificar_migracion
@@ -148,7 +149,7 @@ def vista_reportes(padre, contexto, tipo="sección", presencial=True):
         except OSError as error:
             informar_error(padre, error)
             return
-        messagebox.showinfo("Reporte guardado", ruta, parent=padre)
+        mostrar_guardado(padre, titulo="Reporte guardado", mensaje=ruta)
 
     pdf = ttk.Button(barra, text="Exportar PDF", style="Primary.TButton", command=lambda: descargar("pdf"))
     pdf.pack(side="left", padx=4)

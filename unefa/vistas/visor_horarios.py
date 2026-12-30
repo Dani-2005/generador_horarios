@@ -1,11 +1,13 @@
-from tkinter import messagebox, ttk
+from tkinter import ttk
 
 from mysql.connector import Error
 
+from unefa.asignacion_aulas import ASIGNADOS
 from unefa.horarios import avanzar_estado, celdas, guardar_presencialidad, mover_bloque, versiones
 from unefa.vistas.vigencia import SelectorFecha
 from unefa.vistas.semana import HorarioSemanal, hora
 from unefa.vistas.catalogos import pares
+from unefa.vistas.interfaz import confirmar_accion, mostrar_guardado
 from unefa.vistas.interfaz import avisar_seleccion, dialogo, informar_error, llenar, opciones, tabla, titulo
 from unefa.vistas.planificacion import verificar_migracion
 
@@ -72,6 +74,8 @@ def decidir_presenciales(padre, contexto, version, filas, recargar, grupo=None):
                 return
         ventana.destroy()
         recargar(version)
+        if cambios:
+            mostrar_guardado(padre)
 
     acciones = ttk.Frame(cuerpo)
     acciones.pack(fill="x")
@@ -194,7 +198,7 @@ def vista_visor_horarios(padre, contexto):
         version = versiones_por_etiqueta.get(selector.get())
         aviso = ("\nLas sustituciones de versiones anteriores se conservarán solo en esas versiones."
                  if version and version["estado"] == "Revisado" else "")
-        if not version or not messagebox.askyesno(
+        if not version or not confirmar_accion(
             "Estado de la versión", f"¿Confirmas la acción «{boton.cget('text')}»?{aviso}", parent=padre,
         ):
             return
@@ -202,6 +206,7 @@ def vista_visor_horarios(padre, contexto):
             pk = version["id_horario_maestro"]
             avanzar_estado(contexto, pk)
             cargar(pk)
+            mostrar_guardado(padre)
         except (Error, ValueError) as error:
             informar_error(padre, error)
 
@@ -217,9 +222,9 @@ def vista_visor_horarios(padre, contexto):
         clase, clases = selector_dato("Clase que deseas mover", clases)
         dia, dias = selector_dato("Día de destino", pares("SELECT id_dia,nombre_dia FROM dias_semana ORDER BY id_dia"))
         bloque, bloques = selector_dato("Bloque de destino", pares("SELECT id_bloque,CONCAT(hora_inicio,' – ',hora_fin) FROM bloques_horas ORDER BY hora_inicio"))
-        aula, aulas = selector_dato("Aula de destino", pares("""SELECT id_espacio,CONCAT(codigo_aula,' · ',nombre_ubicacion)
-            FROM espacios JOIN estatus_espacios USING(id_estatus_espacio) WHERE estatus='Activo'
-            AND tipo_espacio NOT IN ('Ambiente','Referencia SICEU') ORDER BY codigo_aula"""))
+        aula, aulas = selector_dato("Aula de destino", pares(
+            "SELECT id_espacio,CONCAT(codigo_aula,' · ',nombre_ubicacion) " + ASIGNADOS +
+            " ORDER BY codigo_aula", (contexto.carrera, contexto.periodo)))
         def seleccionar(*_):
             f = next((f for f in almacen if f["id_celda"]==clases.get(clase.get())), None)
             if f:
@@ -231,8 +236,9 @@ def vista_visor_horarios(padre, contexto):
                 mover_bloque(contexto,version,clases.get(clase.get()),dias.get(dia.get()),bloques.get(bloque.get()),aulas.get(aula.get()))
                 ventana.destroy()
                 cargar(version)
+                mostrar_guardado(padre)
             except (Error,ValueError) as error:
-                informar_error(padre,error)
+                informar_error(ventana if ventana.winfo_exists() else padre, error)
         clase.bind("<<ComboboxSelected>>", seleccionar)
         seleccionar()
         ttk.Button(cuerpo,text="Guardar ajuste",style="Primary.TButton",command=guardar).pack(anchor="e")

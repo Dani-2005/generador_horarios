@@ -6,6 +6,7 @@ from pathlib import Path
 import unicodedata
 
 from unefa.conexion import transaccion
+from unefa.secciones import completar_materias
 
 
 ARCHIVO = Path(__file__).resolve().parents[1] / "datos" / "pensum" / "pensum_sistemas_diurno_2010.csv"
@@ -187,4 +188,6 @@ def cargar_pensum_sistemas():
                                          horas_teoricas, horas_practicas, horas_laboratorio)
                    VALUES (%s, %s, %s, %s, %s, %s)""", nuevas,
             )
+        for numero in sorted({m.semestre for m in materias}):
+            completar_materias(cursor, semestres[numero])
         return ResultadoPensum(nombre_carrera, len(faltantes), len(nuevas), len(materias) - len(nuevas))

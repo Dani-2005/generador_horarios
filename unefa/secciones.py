@@ -19,7 +19,20 @@ def codigos_secciones(carrera, semestre, existentes, cantidad):
     raise ValueError("No quedan suficientes identificadores disponibles en este semestre.")
 
 
-def crear_secciones(contexto, semestre, previstas, cargar_materias):
+def completar_materias(cursor, semestre, seccion=None):
+    """Añade solo las asignaciones ausentes dentro de la transacción del cambio."""
+    cursor.execute(
+        """INSERT INTO materia_seccion (id_seccion, id_materia)
+           SELECT s.id_seccion, m.id_materia
+           FROM secciones s JOIN materias m USING (id_semestre)
+           LEFT JOIN materia_seccion ms ON ms.id_seccion=s.id_seccion AND ms.id_materia=m.id_materia
+           WHERE s.id_semestre=%s AND (%s IS NULL OR s.id_seccion=%s) AND ms.id_ms IS NULL""",
+        (semestre, seccion, seccion),
+    )
+    return cursor.rowcount
+
+
+def crear_secciones(contexto, semestre, previstas):
     contexto.validar_planificacion()
     with transaccion() as cursor:
         cursor.execute(
@@ -48,11 +61,4 @@ def crear_secciones(contexto, semestre, previstas, cargar_materias):
                    VALUES (%s, %s, %s, %s, %s, %s)""",
                 (codigo, identificador, semestre, contexto.periodo, datos["id_turno"], datos["id_estatus_seccion"]),
             )
-            if cargar_materias:
-                cursor.execute(
-                    """INSERT INTO materia_seccion (id_seccion, id_materia)
-                       SELECT %s, id_materia FROM materias WHERE id_semestre=%s""",
-                    (cursor.lastrowid, semestre),
-                )
-                if not cursor.rowcount:
-                    raise ValueError("Este semestre aún no tiene materias. Carga el pensum o desmarca la opción.")
+            completar_materias(cursor, semestre, cursor.lastrowid)

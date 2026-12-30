@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 import tkinter as tk
 from time import monotonic
-from tkinter import messagebox, ttk
+from tkinter import ttk
 
 from mysql.connector import Error
 from PIL import Image, ImageColor, ImageDraw, ImageFont, ImageTk
@@ -244,6 +244,22 @@ def animar_desplegables(root):
     # Unmap llega después de ocultar la lista. En Windows, aplaza solo el
     # retiro de la ventana y conserva los manejadores de selección de ttk.
     if tkcall("tk", "windowingsystem") == "win32":
+        # El borde del desplegable puede pasar bajo el puntero durante la
+        # apertura. Listbox iniciaría un desplazamiento repetido aunque el
+        # clic se haya hecho en el combo y se suelte fuera de la lista.
+        def al_salir_del_borde(evento):
+            ventana = tkcall("winfo", "toplevel", str(evento.widget))
+            if ventana in pendientes:
+                return "break"
+
+        def detener_desplazamiento(evento):
+            # Cancela solo la repetición de esta lista. La rueda sigue a
+            # cargo de Listbox, con su velocidad y dirección habituales.
+            tkcall("after", "cancel", ("tk::ListboxAutoScan", str(evento.widget)))
+
+        root.bind_class("ComboboxListbox", "<B1-Leave>", al_salir_del_borde, add="+")
+        for evento in ("<MouseWheel>", "<Unmap>"):
+            root.bind_class("ComboboxListbox", evento, detener_desplazamiento, add="+")
         tkcall("rename", "::ttk::combobox::Unpost", nativo)
         tkcall("interp", "alias", "", "::ttk::combobox::Unpost", "", root.register(cerrar))
         tkcall("trace", "add", "execution", "::ttk::combobox::Post", "enter", root.register(antes_de_abrir))
@@ -383,14 +399,18 @@ def _posicion_windows(ventana, origen):
     )
 
 
-def dialogo(padre, nombre):
+def dialogo(padre, nombre, *, encabezado=True, modal=True):
     origen = padre.winfo_toplevel()
     ventana = tk.Toplevel(padre)
     ventana.withdraw()
     ventana.title(nombre)
     ventana.transient(origen)
     ventana.configure(bg=FONDO)
-    tk.Frame(ventana, height=3, bg=AZUL_REY).pack(fill="x")
+    if encabezado:
+        tk.Frame(ventana, height=3, bg=AZUL_REY).pack(fill="x")
+    else:
+        ventana.overrideredirect(True)
+        ventana.configure(highlightthickness=1, highlightbackground=BORDE)
     cuerpo = ttk.Frame(ventana, padding=20)
     cuerpo.pack(fill="both", expand=True)
 
@@ -408,7 +428,8 @@ def dialogo(padre, nombre):
             # Un monitor a la izquierda del principal puede tener coordenadas negativas.
             ventana.geometry(f"+{x}+{y}")
             ventana.deiconify()
-        ventana.grab_set()
+        if modal:
+            ventana.grab_set()
 
     def cancelar(evento):
         if evento.widget == ventana and pendiente is not None:
@@ -421,11 +442,278 @@ def dialogo(padre, nombre):
     return ventana, cuerpo
 
 
+def mostrar_aviso(padre, titulo, dibujar, *, animar=True, mensaje=None, acciones=()):
+    """Los avisos con acciones esperan una elección y devuelven None al cancelar."""
+    respuesta = None
+    origen = padre.winfo_toplevel()
+    fondo = tk.Toplevel(padre)
+    fondo.withdraw()
+    fondo.overrideredirect(True)
+    fondo.transient(origen)
+    fondo.configure(bg="#071431")
+    opacidad = .55
+    fondo.attributes("-alpha", 0.0 if animar else opacidad)
+
+    def ajustar_fondo(evento=None):
+        if evento is not None and evento.widget != origen:
+            return
+        ancho, alto = origen.winfo_width(), origen.winfo_height()
+        x, y = origen.winfo_rootx(), origen.winfo_rooty()
+        fondo.geometry(f"{ancho}x{alto}+{x}+{y}")
+        if evento is not None and ventana.winfo_ismapped():
+            x += (ancho - ventana.winfo_width()) // 2
+            y += (alto - ventana.winfo_height()) // 2
+            ventana.geometry(f"+{x}+{y}")
+
+    ajustar_fondo()
+    fondo.deiconify()
+    # Una confirmación informativa nunca debe capturar los clics de la aplicación.
+    ventana, cuerpo = dialogo(padre, titulo, encabezado=False, modal=False)
+    enlace = origen.bind("<Configure>", ajustar_fondo, add="+")
+    revision = None
+    pendiente = None
+    cerrando = False
+
+    def restaurar(evento):
+        if evento.widget == ventana:
+            ventana.after_cancel(orden)
+            origen.unbind("<Configure>", enlace)
+            origen.unbind("<FocusIn>", al_volver)
+            origen.unbind("<Unmap>", al_minimizar)
+            if revision is not None:
+                ventana.after_cancel(revision)
+            if fondo.winfo_exists():
+                fondo.destroy()
+
+    ventana.bind("<Destroy>", restaurar, add="+")
+
+    def cerrar_aviso(evento=None):
+        if ventana.winfo_exists():
+            ventana.destroy()
+        return "break"
+
+    def desvanecer(evento=None, *, devolver_foco=False):
+        nonlocal pendiente, cerrando
+        if cerrando:
+            return "break"
+        cerrando = True
+        if pendiente is not None:
+            ventana.after_cancel(pendiente)
+            pendiente = None
+        alfa = float(ventana.attributes("-alpha"))
+        inicio_salida = monotonic()
+
+        def salir():
+            nonlocal pendiente
+            t = min(1, (monotonic() - inicio_salida) / .24)
+            if not animar or not alfa or t >= 1:
+                pendiente = None
+                cerrar_aviso()
+                if devolver_foco and origen.winfo_exists():
+                    padre.focus_set()
+                return
+            intensidad = alfa * (1 - t*t*(3 - 2*t))
+            ventana.attributes("-alpha", intensidad)
+            fondo.attributes("-alpha", opacidad * intensidad)
+            pendiente = ventana.after(15, salir)
+
+        salir()
+        return "break"
+
+    def aceptar_aviso(evento=None):
+        return desvanecer(devolver_foco=True)
+
+    def elegir(valor):
+        nonlocal respuesta
+        if not cerrando:
+            respuesta = valor
+            aceptar_aviso()
+
+    def revisar_foco():
+        nonlocal revision
+        revision = None
+        # Espera el cambio de foco entre controles del propio aviso.
+        # El foco puede estar en una lista nativa de Tcl sin widget Python.
+        foco = ventana.tk.call("focus")
+        if not foco or str(ventana.tk.call("winfo", "toplevel", foco)) != str(ventana):
+            cerrar_aviso()
+
+    def al_cambiar_foco(evento):
+        nonlocal revision
+        if revision is None and ventana.winfo_ismapped():
+            revision = ventana.after_idle(revisar_foco)
+
+    def al_ocultar(evento):
+        if evento.widget == origen:
+            cerrar_aviso()
+
+    ventana.bind("<FocusOut>", al_cambiar_foco, add="+")
+    al_volver = origen.bind("<FocusIn>", al_cambiar_foco, add="+")
+    al_minimizar = origen.bind("<Unmap>", al_ocultar, add="+")
+    fondo.bind("<Button-1>", cerrar_aviso)
+    ventana.protocol("WM_DELETE_WINDOW", cerrar_aviso)
+    ventana.resizable(False, False)
+    icono = tk.Canvas(cuerpo, width=96, height=96, bg=FONDO, highlightthickness=0)
+    icono.pack(pady=(4, 12))
+    inicial = dibujar(.68, 0) if animar else dibujar(1, 1)
+    icono.imagen = ImageTk.PhotoImage(inicial, master=icono)
+    icono.create_image(48, 48, image=icono.imagen)
+    ttk.Label(cuerpo, text=titulo, font=(FUENTE, 17, "bold"), justify="center", wraplength=360).pack(padx=24)
+    if mensaje:
+        ttk.Label(cuerpo, text=mensaje, justify="center", wraplength=320,
+                  style="Muted.TLabel").pack(padx=12, pady=(7, 0))
+    if acciones:
+        barra = ttk.Frame(cuerpo)
+        barra.pack(fill="x", pady=(20, 2))
+        for columna, (texto, estilo, valor) in enumerate(acciones):
+            barra.columnconfigure(columna, weight=1, uniform="acciones")
+            boton = ttk.Button(barra, text=texto, style=estilo, command=lambda v=valor: elegir(v))
+            boton.grid(row=0, column=columna, padx=4, sticky="ew")
+            boton.bind("<Return>", lambda evento: evento.widget.invoke() or "break")
+            if columna == 0:
+                aceptar = boton
+    else:
+        aceptar = ttk.Button(cuerpo, text="Aceptar", style="Soft.TButton", command=aceptar_aviso)
+        aceptar.pack(fill="x", padx=16, pady=(18, 2))
+        ventana.bind("<Return>", aceptar_aviso)
+    ventana.bind("<Escape>", aceptar_aviso)
+
+    def ordenar_ventanas():
+        # En Windows las ventanas sin marco pueden quedar detrás de su origen.
+        fondo.lift(origen)
+        ventana.lift(fondo)
+        aceptar.focus_set()
+
+    orden = ventana.after(0, ordenar_ventanas)
+    inicio = None
+
+    def avanzar():
+        nonlocal inicio, pendiente
+        ahora = monotonic()
+        if inicio is None:
+            inicio = ahora
+        tiempo = ahora - inicio
+        entrada = min(1, tiempo / .24)
+        progreso = entrada * entrada * (3 - 2 * entrada)
+        fondo.attributes("-alpha", opacidad * progreso)
+        ventana.attributes("-alpha", progreso)
+        escala = 1 - .32 * (1 - entrada) ** 3
+        t = min(1, max(0, (tiempo - .16) / .34))
+        icono.imagen.paste(dibujar(escala, t*t*(3 - 2*t)))
+        pendiente = ventana.after(15, avanzar) if t < 1 else None
+
+    def cancelar(evento):
+        if evento.widget == ventana and pendiente is not None:
+            ventana.after_cancel(pendiente)
+
+    if animar:
+        ventana.attributes("-alpha", 0.0)
+        pendiente = ventana.after(0, avanzar)
+        ventana.bind("<Destroy>", cancelar, add="+")
+    if acciones:
+        padre.wait_window(ventana)
+        return respuesta
+
+
+def icono_guardado(escala, progreso):
+    # Dibujar a 4× suaviza los trazos finos y las puntas redondeadas.
+    imagen = Image.new("RGBA", (384, 384))
+    dibujo = ImageDraw.Draw(imagen)
+    verde = "#12825B"
+    radio = round(156 * escala)
+    dibujo.ellipse((192-radio, 192-radio, 192+radio, 192+radio), outline=verde, width=9)
+    if progreso > 0:
+        avance = 3 * progreso
+        puntos = [(120, 192)]
+        if avance < 1:
+            puntos.append((120 + round(48*avance), 192 + round(48*avance)))
+        else:
+            puntos.extend([(168, 240), (168 + round(48*(avance-1)), 240 - round(48*(avance-1)))])
+        dibujo.line(puntos, fill=verde, width=11)
+        for x, y in puntos:
+            dibujo.ellipse((x-5, y-5, x+5, y+5), fill=verde)
+    return imagen.resize((96, 96), Image.Resampling.LANCZOS)
+
+
+def icono_pregunta(escala, progreso):
+    imagen = Image.new("RGBA", (384, 384))
+    dibujo = ImageDraw.Draw(imagen)
+    radio = round(156 * escala)
+    dibujo.ellipse((192-radio, 192-radio, 192+radio, 192+radio), outline=AZUL_REY, width=9)
+    # Traza el arco y la curva inferior antes de revelar el punto.
+    if progreso > 0:
+        puntos = []
+        for a, b, c, d in (
+            ((139, 153), (139, 89), (245, 86), (245, 151)),
+            ((245, 151), (245, 194), (192, 187), (192, 229)),
+        ):
+            for paso in range(33):
+                t = paso / 32
+                u = 1 - t
+                puntos.append(tuple(round(u**3*w + 3*u*u*t*x + 3*u*t*t*y + t**3*z)
+                                    for w, x, y, z in zip(a, b, c, d)))
+        tramo = puntos[:1 + round((len(puntos)-1) * min(1, progreso / .82))]
+        if len(tramo) > 1:
+            dibujo.line(tramo, fill=AZUL_REY, width=12, joint="curve")
+        for x, y in (tramo[0], tramo[-1]):
+            dibujo.ellipse((x-6, y-6, x+6, y+6), fill=AZUL_REY)
+    if progreso > .82:
+        r = round(10 * (progreso - .82) / .18)
+        dibujo.ellipse((192-r, 269-r, 192+r, 269+r), fill=AZUL_REY)
+    return imagen.resize((96, 96), Image.Resampling.LANCZOS)
+
+
+def icono_advertencia(escala, progreso):
+    imagen = Image.new("RGBA", (384, 384))
+    dibujo = ImageDraw.Draw(imagen)
+    amarillo = "#E5A500"
+    radio = round(156 * escala)
+    dibujo.ellipse((192-radio, 192-radio, 192+radio, 192+radio), outline=amarillo, width=9)
+
+    # Redondea los tres vértices con curvas cuadráticas a cuatro veces el tamaño final.
+    puntos = []
+    for inicio, esquina, fin in (
+        ((179, 106), (192, 83), (205, 106)),
+        ((281, 237), (294, 260), (268, 260)),
+        ((116, 260), (90, 260), (103, 237)),
+    ):
+        for paso in range(13):
+            t = paso / 12
+            puntos.append(tuple(round(192 + escala * ((1-t)**2*a + 2*t*(1-t)*b + t*t*c - 192))
+                                for a, b, c in zip(inicio, esquina, fin)))
+    dibujo.line(puntos + [puntos[0]], fill=amarillo, width=9, joint="curve")
+    if progreso > 0:
+        base = 155 + round(45 * min(1, progreso / .75))
+        dibujo.rounded_rectangle((186, 149, 198, base+6), radius=6, fill=amarillo)
+    if progreso > .75:
+        punto = round(8 * (progreso - .75) * 4)
+        dibujo.ellipse((192-punto, 229-punto, 192+punto, 229+punto), fill=amarillo)
+    return imagen.resize((96, 96), Image.Resampling.LANCZOS)
+
+
+def _animaciones(padre):
+    return getattr(padre._root(), "ajustes_interfaz", {}).get("animaciones", True)
+
+
+def mostrar_guardado(padre, *, titulo="Cambios guardados", mensaje=None, animar=None):
+    mostrar_aviso(padre, titulo, icono_guardado,
+                  animar=_animaciones(padre) if animar is None else animar, mensaje=mensaje)
+
+
+def advertir(titulo, mensaje, *, parent):
+    mostrar_aviso(parent, titulo, icono_advertencia, animar=_animaciones(parent), mensaje=mensaje)
+
+
+def confirmar_accion(titulo, mensaje, *, parent, eliminar=False):
+    accion = ("Eliminar", "Danger.TButton", True) if eliminar else ("Confirmar", "Soft.TButton", True)
+    return mostrar_aviso(parent, titulo, icono_pregunta, animar=_animaciones(parent), mensaje=mensaje,
+                         acciones=(("Cancelar", "TButton", False), accion)) is True
+
+
 def avisar_seleccion(control, elemento):
-    messagebox.showwarning("Selección necesaria", f"Selecciona {elemento}.", parent=control.winfo_toplevel())
-    control.focus_set()
+    advertir("Selección necesaria", f"Selecciona {elemento}.", parent=control)
 
 
 def informar_error(padre, error):
     detalle = error.msg if isinstance(error, Error) else str(error)
-    messagebox.showerror("No se pudo completar la operación", detalle, parent=padre)
+    advertir("No se pudo completar la operación", detalle, parent=padre)

@@ -3,7 +3,8 @@ from mysql.connector import Error
 
 from unefa.vistas.catalogos import Campo, Catalogo, vista_catalogo
 from unefa.conexion import consultar, transaccion
-from unefa.vistas.interfaz import dialogo, informar_error, llenar, opciones, tabla
+from unefa.vistas.interfaz import confirmar_accion, mostrar_guardado
+from unefa.vistas.interfaz import avisar_seleccion, dialogo, informar_error, llenar, opciones, tabla
 
 
 DOCENTES = Catalogo(
@@ -77,84 +78,81 @@ def guardar_habilitacion(contexto, docente, semestre, carrera, materia, habilita
 
 
 def vista_docentes(padre, contexto, ajustes=None):
-    catalogo = DOCENTES
-
-    def ver_habilitadas(pk, _cargar):
-        try:
-            oferta = oferta_docente(contexto, pk)
-            filas = [f for f in oferta if f["habilitada"]]
-        except Error as error:
-            informar_error(padre, error)
-            return
-        nombre = f" · {oferta[0]['nombre_docente']}" if oferta else ""
-        ventana, cuerpo = dialogo(padre, "Materias habilitadas" + nombre)
-        if filas:
-            filas.sort(key=lambda f: (f["nombre_carrera"], f["numero_semestre"], f["nombre_asignatura"]))
-            marco, vista = tabla(cuerpo, (
-                ("materia", "Materia", 320), ("codigo", "Código", 115),
-                ("semestre", "Semestre", 100), ("carrera", "Carrera", 215),
-            ), altura=min(10, len(filas)))
-            marco.pack(fill="both", expand=True, pady=(0, 12))
-            llenar(vista, ((f["id_materia"], (f["nombre_asignatura"], f["codigo_materia"],
-                                             f["numero_semestre"], f["nombre_carrera"])) for f in filas))
-        else:
-            alcance = "" if contexto.usuario.administrador else " en tu carrera"
-            ttk.Label(cuerpo, text=f"Este docente aún no tiene materias habilitadas{alcance}.").pack(pady=(0, 12))
-        ttk.Button(cuerpo, text="Cerrar", command=ventana.destroy).pack(side="right")
-
-    def habilitar(pk, cargar):
-        if not pk:
-            return
+    def gestionar(pk, _cargar):
         try:
             oferta = oferta_docente(contexto, pk)
         except Error as error:
             informar_error(padre, error)
             return
         if not oferta:
-            informar_error(padre, "No hay materias disponibles para habilitar. Revisa el pénsum de la carrera.")
+            informar_error(padre, "No hay materias disponibles. Revisa el pénsum de la carrera.")
             return
-        ventana, cuerpo = dialogo(padre, "Habilitación por materia")
 
-        def lista(etiqueta):
-            ttk.Label(cuerpo, text=etiqueta).pack(anchor="w")
-            combo = ttk.Combobox(cuerpo, state="readonly", width=55)
-            combo.pack(fill="x", pady=(4, 10))
+        nombre = oferta[0]["nombre_docente"]
+        ventana, cuerpo = dialogo(padre, f"Gestionar materias · {nombre}")
+        por_id = {f["id_materia"]: f for f in oferta}
+        resumen = ttk.Label(cuerpo)
+        resumen.pack(anchor="w", pady=(0, 6))
+        marco, vista = tabla(cuerpo, (
+            ("materia", "Materia", 320), ("codigo", "Código", 115),
+            ("semestre", "Semestre", 100), ("carrera", "Carrera", 215),
+        ), altura=5)
+        marco.pack(fill="both", expand=True)
+        acciones = ttk.Frame(cuerpo)
+        acciones.pack(fill="x", pady=(6, 10))
+        ttk.Separator(cuerpo).pack(fill="x", pady=(0, 10))
+
+        filtros = ttk.Frame(cuerpo)
+        filtros.pack(fill="x")
+        filtros.columnconfigure(1, weight=1)
+
+        def lista(etiqueta, columna, ancho):
+            ttk.Label(filtros, text=etiqueta).grid(row=0, column=columna, sticky="w")
+            combo = ttk.Combobox(filtros, state="readonly", width=ancho)
+            combo.grid(row=1, column=columna, sticky="ew", padx=(0, 10), pady=4)
             return combo
 
-        semestre = lista("Semestre")
-        carrera = lista("Carrera")
-        selector = lista("Materia de la carrera")
+        semestre = lista("Semestre", 0, 22)
+        carrera = lista("Carrera", 1, 30)
+        ttk.Label(cuerpo, text="Materia por habilitar").pack(anchor="w", pady=(5, 0))
+        fila = ttk.Frame(cuerpo)
+        fila.pack(fill="x")
+        selector = ttk.Combobox(fila, state="readonly", width=40)
+        selector.pack(side="left", fill="x", expand=True, padx=(0, 10))
         estado = ttk.Label(cuerpo, style="Muted.TLabel")
-        estado.pack(anchor="w", pady=(0, 10))
-        numeros = set(range(1, 9)) | {f["numero_semestre"] for f in oferta if f["numero_semestre"]}
+        estado.pack(anchor="w", pady=(6, 0))
+        numeros = set(range(1, 9)) | {f["numero_semestre"] for f in oferta}
         semestres = opciones(semestre, ((n, f"{n}.º semestre") for n in sorted(numeros)))
         semestre.set("Selecciona un semestre")
         carreras, materias = {}, {}
-        habilitadas = {f["id_materia"] for f in oferta if f["habilitada"]}
 
-        def actualizar_botones(*_):
-            materia = materias.get(selector.get())
-            activa = materia in habilitadas
-            agregar.state(["!disabled"] if materia is not None and not activa else ["disabled"])
-            quitar.state(["!disabled"] if activa else ["disabled"])
-            if materia is not None:
-                estado.config(text="Materia habilitada para este docente." if activa else "Materia sin habilitar.")
-            elif materias:
-                estado.config(text="Selecciona una materia.")
+        def mostrar():
+            filas = sorted((f for f in oferta if f["habilitada"]),
+                           key=lambda f: (f["nombre_carrera"], f["numero_semestre"], f["nombre_asignatura"]))
+            resumen.configure(text=f"Materias habilitadas ({len(filas)})" if filas else
+                              "Todavía no hay materias habilitadas. Elige una abajo para comenzar.")
+            llenar(vista, ((f["id_materia"], (f["nombre_asignatura"], f["codigo_materia"],
+                                             f["numero_semestre"], f["nombre_carrera"])) for f in filas))
 
         def cargar_materias(*_):
             numero = semestres.get(semestre.get())
             elegida = carreras.get(carrera.get())
             filas = [f for f in oferta if f["numero_semestre"] == numero and f["id_carrera"] == elegida
-                     and f["id_materia"] is not None]
+                     and not f["habilitada"]]
             materias.clear()
             materias.update(opciones(selector, ((f["id_materia"], f"{f['codigo_materia']} · {f['nombre_asignatura']}")
                                                 for f in filas)))
             selector.configure(state="readonly" if materias else "disabled")
             selector.set("Selecciona una materia" if materias else "")
-            if elegida is not None and not materias:
-                estado.config(text="Esta carrera no tiene materias registradas en ese semestre.")
-            actualizar_botones()
+            agregar.state(["disabled"])
+            if numero is None:
+                estado.configure(text="Selecciona el semestre para ver las carreras disponibles.")
+            elif elegida is None:
+                estado.configure(text="No hay materias registradas para ese semestre.")
+            elif not materias:
+                estado.configure(text="Todas las materias de este semestre y carrera ya están habilitadas.")
+            else:
+                estado.configure(text="Elige una materia y pulsa Habilitar.")
 
         def cargar_carreras(*_):
             numero = semestres.get(semestre.get())
@@ -165,32 +163,46 @@ def vista_docentes(padre, contexto, ajustes=None):
             carreras.clear()
             carreras.update(opciones(carrera, disponibles.items(), preferida))
             carrera.configure(state="readonly" if carreras else "disabled")
-            if numero is None:
-                estado.config(text="Selecciona el semestre para ver las carreras disponibles.")
-            elif not carreras:
-                estado.config(text="No hay materias registradas para ese semestre.")
             cargar_materias()
 
-        def guardar(habilitar_materia):
-            materia = materias.get(selector.get())
-            if materia is None:
+        def guardar(habilitar):
+            if habilitar:
+                materia = materias.get(selector.get())
+                if materia is None:
+                    return
+            else:
+                if not vista.selection():
+                    avisar_seleccion(vista, "una materia habilitada")
+                    return
+                materia = int(vista.selection()[0])
+            f = por_id[materia]
+            if not habilitar and not confirmar_accion(
+                "Quitar habilitación", f"¿Quitar la habilitación de {nombre} para {f['nombre_asignatura']} "
+                f"en {f['nombre_carrera']}?", parent=ventana,
+            ):
                 return
             try:
-                guardar_habilitacion(contexto, pk, semestres[semestre.get()], carreras[carrera.get()],
-                                     materia, habilitar_materia)
-                ventana.destroy()
-                cargar()
+                guardar_habilitacion(contexto, pk, f["numero_semestre"], f["id_carrera"], materia, habilitar)
             except (Error, ValueError) as error:
                 informar_error(ventana, error)
+                return
+            f["habilitada"] = habilitar
+            mostrar()
+            cargar_materias()
+            if habilitar:
+                vista.selection_set(str(materia))
+                vista.see(str(materia))
+            mostrar_guardado(ventana, mensaje="Materia habilitada." if habilitar else "Habilitación retirada.")
 
-        agregar = ttk.Button(cuerpo, text="Habilitar", style="Primary.TButton", command=lambda: guardar(True))
-        agregar.pack(side="left")
-        quitar = ttk.Button(cuerpo, text="Quitar habilitación", style="Danger.TButton", command=lambda: guardar(False))
-        quitar.pack(side="left", padx=8)
+        ttk.Button(acciones, text="Quitar habilitación", style="Danger.TButton",
+                   command=lambda: guardar(False)).pack(side="left")
+        ttk.Button(acciones, text="Cerrar", command=ventana.destroy).pack(side="right")
+        agregar = ttk.Button(fila, text="Habilitar", style="Primary.TButton", command=lambda: guardar(True))
+        agregar.pack(side="right")
         semestre.bind("<<ComboboxSelected>>", cargar_carreras)
         carrera.bind("<<ComboboxSelected>>", cargar_materias)
-        selector.bind("<<ComboboxSelected>>", actualizar_botones)
+        selector.bind("<<ComboboxSelected>>", lambda _: agregar.state(["!disabled"]))
+        mostrar()
         cargar_carreras()
 
-    acciones = (("Habilitar materia", habilitar), ("Materias habilitadas", ver_habilitadas))
-    vista_catalogo(padre, contexto, catalogo, acciones, ajustes=ajustes)
+    vista_catalogo(padre, contexto, DOCENTES, (("Gestionar materias", gestionar),), ajustes=ajustes)

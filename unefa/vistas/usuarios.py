@@ -5,6 +5,7 @@ from mysql.connector import Error
 
 from unefa.vistas.catalogos import pares
 from unefa.conexion import consultar, crear_usuario, escribir
+from unefa.vistas.interfaz import mostrar_guardado
 from unefa.vistas.interfaz import avisar_seleccion, dialogo, informar_error, llenar, opciones, tabla, titulo
 
 
@@ -54,6 +55,7 @@ def vista_usuarios(padre, contexto):
                 crear_usuario(*(campo.get() for campo in cajas), rol.get(), pk)
                 ventana.destroy()
                 cargar()
+                mostrar_guardado(padre)
             except (Error, ValueError) as error:
                 informar_error(ventana if ventana.winfo_exists() else padre, error)
 
@@ -78,6 +80,7 @@ def vista_usuarios(padre, contexto):
                 escribir("UPDATE usuarios SET password_hash = %s WHERE id_usuario = %s",
                          (bcrypt.hashpw(clave.encode(), bcrypt.gensalt()).decode(), pk))
                 ventana.destroy()
+                mostrar_guardado(padre)
             except (Error, ValueError) as error:
                 informar_error(ventana, error)
 

@@ -6,6 +6,7 @@ from tkinter import BooleanVar, ttk
 from mysql.connector import Error
 
 from unefa import sustituciones
+from unefa.vistas.interfaz import mostrar_guardado
 from unefa.vistas.interfaz import BLANCO, informar_error, interruptor, titulo
 from unefa.vistas.visor_horarios import VISTAS
 
@@ -38,6 +39,7 @@ def configuracion_global(padre, usuario, ajustes=None):
     def cambiar():
         try:
             sustituciones.configurar(usuario, activo.get())
+            mostrar_guardado(padre)
         except (Error, ValueError) as error:
             activo.set(not activo.get())
             informar_error(padre, error)
@@ -64,7 +66,6 @@ def vista_configuracion(padre, contexto, ajustes):
     modo = ttk.Combobox(tarjeta, values=VISTAS, state="readonly", width=33)
     modo.current(int(ajustes["presencial"]))
     modo.pack(anchor="w", pady=(6, 18))
-    estado = ttk.Label(tarjeta, style="Card.TLabel")
 
     def guardar():
         nuevos = {"animaciones": animar.get(), "presencial": modo.current() == 1}
@@ -76,8 +77,7 @@ def vista_configuracion(padre, contexto, ajustes):
             informar_error(padre, error)
             return
         ajustes.update(nuevos)
-        estado.configure(text="Preferencias guardadas.")
+        mostrar_guardado(padre)
 
     ttk.Button(tarjeta, text="Guardar preferencias", command=guardar,
                style="Primary.TButton").pack(side="left")
-    estado.pack(side="left", padx=12)

@@ -63,8 +63,8 @@ def cargar_prueba(contexto):
         cursor.execute("SELECT id_dia FROM dias_semana")
         if not {1, 2, 3, 4, 5}.issubset({fila["id_dia"] for fila in cursor.fetchall()}):
             raise ValueError("El ejemplo requiere los días de lunes a viernes.")
-        cursor.execute("SELECT nombre, id_dedicacion FROM tipos_dedicacion")
-        dedicaciones = {fila["nombre"]: fila["id_dedicacion"] for fila in cursor.fetchall()}
+        cursor.execute("SELECT nombre, id_dedicacion, horas_maximas FROM tipos_dedicacion")
+        dedicaciones = {fila["nombre"]: fila for fila in cursor.fetchall()}
         if any(dedicacion not in dedicaciones for _, _, dedicacion, _, _ in DOCENTES):
             raise ValueError("Revisa los tipos de dedicación del catálogo de docentes.")
         cursor.execute("SELECT id_estatus_docente FROM estatus_docentes WHERE estatus='Activo'")
@@ -75,6 +75,8 @@ def cargar_prueba(contexto):
         cursor.execute("""INSERT INTO periodos_academicos (nombre_periodo,fecha_inicio,fecha_fin)
                           VALUES (%s,'2026-01-12','2026-06-30')""", (PERIODO,))
         periodo = cursor.lastrowid
+        cursor.executemany("INSERT INTO espacios_carrera_periodo (id_carrera,id_periodo,id_espacio) VALUES (%s,%s,%s)",
+                           [(contexto.carrera, periodo, aula["id_espacio"]) for aula in aulas])
         secciones = []
         for (grupo, identificador), aula in zip(grupos, aulas):
             cursor.execute("""INSERT INTO secciones (codigo_grupo,identificador,id_semestre,id_turno,id_espacio,id_periodo)
@@ -87,14 +89,15 @@ def cargar_prueba(contexto):
                               id_dedicacion,aprobado_desarrollo_docente,id_estatus_docente)
                               VALUES (%s,%s,'Prueba',%s,%s,%s,1,%s)""",
                            (f"V9999900{i}", nombre, f"0000-000000{i}", f"sistemas{i}@prueba.invalid",
-                            dedicaciones[dedicacion], activo))
+                            dedicaciones[dedicacion]["id_dedicacion"], activo))
             docente = cursor.lastrowid
             materia = materias[codigo]["id_materia"]
             cursor.execute("INSERT INTO docentes_materias (id_docente,id_materia) VALUES (%s,%s)", (docente, materia))
             cursor.execute("INSERT INTO carga_lectiva_periodo VALUES (%s,%s,%s)", (periodo, docente, carga))
             cursor.executemany("""INSERT INTO disponibilidad_docentes (id_periodo,id_docente,id_dia,id_bloque,esta_disponible)
                                   VALUES (%s,%s,%s,%s,1)""",
-                               [(periodo, docente, dia, bloque["id_bloque"]) for dia in dias for bloque in bloques])
+                               [(periodo, docente, dia, bloque["id_bloque"]) for bloque in bloques for dia in dias]
+                               [:dedicaciones[dedicacion]["horas_maximas"]])
             cursor.executemany("INSERT INTO materia_seccion (id_seccion,id_materia,id_docente) VALUES (%s,%s,%s)",
                                [(seccion, materia, docente) for seccion in secciones])
         return periodo

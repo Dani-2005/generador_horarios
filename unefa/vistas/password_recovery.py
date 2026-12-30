@@ -1,8 +1,8 @@
-from tkinter import messagebox
+from unefa.vistas.interfaz import advertir
 
 
 def abrir_recuperacion(padre):
-    messagebox.showinfo(
+    advertir(
         "Ayuda de acceso", "Contacta al superadministrador de la aplicación para restablecer el acceso.",
         parent=padre,
     )

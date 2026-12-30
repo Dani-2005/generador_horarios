@@ -34,6 +34,31 @@ class DesplegablesTest(unittest.TestCase):
         self.root.tk.call("ttk::combobox::Unpost", str(self.combo))
         self.root.update()
 
+    def test_rueda_no_retrocede_tras_salir_del_borde_superior(self):
+        self.comprobar_rueda()
+
+    def test_rueda_cancela_desplazamiento_sin_animacion(self):
+        self.root.ajustes_interfaz["animaciones"] = False
+        self.comprobar_rueda()
+
+    def comprobar_rueda(self):
+        llamar = self.root.tk.call
+        self.combo.configure(values=list(range(80)), height=6)
+        self.combo.current(0)
+        self.abrir()
+        filas = self.lista + ".f.l"
+        # La animación puede mover el borde bajo el puntero mientras sigue pulsado.
+        llamar("event", "generate", filas, "<Leave>", "-state", 256, "-x", 8, "-y", -2)
+        llamar("event", "generate", filas, "<MouseWheel>", "-delta", -120)
+        inicio = llamar(filas, "yview")[0]
+        self.assertGreater(inicio, 0)
+        self.root.after(300, self.root.quit)
+        self.root.mainloop()
+        self.assertEqual(llamar(filas, "yview")[0], inicio)
+        self.assertEqual(self.combo.current(), 0)
+        llamar("event", "generate", filas, "<MouseWheel>", "-delta", 120)
+        self.assertLess(llamar(filas, "yview")[0], inicio)
+
     @patch("unefa.vistas.interfaz.monotonic")
     def test_cierre_devuelve_el_control_y_permite_reabrir(self, reloj):
         def avanzar(instante):

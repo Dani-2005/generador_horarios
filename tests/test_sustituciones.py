@@ -29,6 +29,11 @@ class SustitucionesTest(TestCase):
         self.e = Escenario(s, {f["id_celda"]: f for f in clases}, [clases], {1, 2}, docentes,
                            {(i, *k) for i in docentes for k in franjas}, salones, franjas)
 
+    def test_sustitucion_no_mueve_teoria_de_defensa_al_sabado(self):
+        clase = dict(self.e.propios[1], nombre_asignatura="Defensa Integral I")
+        self.assertTrue(self.e.permitido(3, clase, 1, 1, 1))
+        self.assertFalse(self.e.permitido(3, clase, 6, 1, 1))
+
     def test_directa_respeta_la_publicacion(self):
         self.assertEqual(self.e.candidatos(), [(3, "3", 3, 1)])
         self.assertEqual(self.e.proponer(), {1: (3, 1, 1, 1)})
@@ -65,6 +70,17 @@ class SustitucionesTest(TestCase):
         self.assertEqual(self.e.proponer(), {1: (None, 1, 1, 1)})
         with self.assertRaises(ValueError):
             self.e.validar({1: (None, 1, 1, 2)})
+
+    def test_sustitucion_conserva_almuerzo_entre_clases_fijas(self):
+        for bloque, hora in enumerate((690, 735, 780, 825, 870), 1):
+            self.e.franjas[1, bloque] = dict(id_dia=1, id_bloque=bloque, hora_inicio=hora, hora_fin=hora+45)
+        for bloque in (3, 4):
+            self.e.tramos[0].append(dict(self.e.propios[2], id_celda=bloque, id_bloque=bloque))
+        self.e.solicitud = replace(self.e.solicitud, nivel=2)
+        self.e.disponibles.add((3, 1, 5))
+        with self.assertRaisesRegex(ValueError, "almuerzo"):
+            self.e.validar({1: (3, 1, 1, 1)})
+        self.assertEqual(self.e.proponer()[1][2], 5)
 
     def test_accesibilidad_y_aula_obligatoria(self):
         self.e.docentes[3]["requiere_planta_baja"] = True

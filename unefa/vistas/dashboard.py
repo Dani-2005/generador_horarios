@@ -26,7 +26,7 @@ def pasos_planificacion(contexto, datos, filas, espacios, recientes):
     disponibilidad = con_secciones and all(f["disponibles"] for f in filas)
     aulas = (espacios["total"] > 0
              and (espacios["laboratorios"] > 0 or not any(f["horas_laboratorio"] for f in filas))
-             and not any(f["destino"] == "Aulas y laboratorios" for f in filas))
+             and not any(f["destino"] in ("Aulas y laboratorios", "Asignación de aulas") for f in filas))
     validado = con_secciones and all(f["destino"] is None for f in filas)
     publicado = bool(recientes) and recientes[0]["estado"] == "Publicado"
     return [
@@ -35,8 +35,8 @@ def pasos_planificacion(contexto, datos, filas, espacios, recientes):
         ("Creación de secciones", "Secciones", con_secciones),
         ("Docentes habilitados", "Docentes", docentes),
         ("Asignación de materias", "Asignación de materias", materias),
-        ("Disponibilidad y carga", "Disponibilidad", disponibilidad),
-        ("Aulas y laboratorios", "Aulas y laboratorios", aulas),
+        ("Disponibilidad y carga", "Disponibilidad y carga", disponibilidad),
+        ("Aulas y laboratorios", "Asignación de aulas" if contexto.usuario.administrador else "Aulas y laboratorios", aulas),
         ("Validación de datos", "Validación de datos", validado),
         ("Generación de horarios", "Generar horarios", bool(recientes)),
         ("Revisión y publicación", "Horarios generados", publicado),

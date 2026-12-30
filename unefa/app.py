@@ -12,7 +12,7 @@ import bcrypt
 from unefa.vistas.catalogos import CARRERAS, PERIODOS, pares, vista_catalogo
 from unefa.vistas.secciones import vista_semestres, vista_secciones, vista_asignaciones
 from unefa.vistas.configuracion import preferencias, vista_configuracion
-from unefa.vistas.disponibilidad import vista_disponibilidad, vista_carga
+from unefa.vistas.disponibilidad import vista_disponibilidad
 from unefa.vistas.menu import crear_menu
 from unefa.vistas.preparacion import vista_preparacion
 from unefa.datos_prueba import cargar_prueba
@@ -20,6 +20,7 @@ from unefa.conexion import Contexto, cerrar_lectura, consultar, crear_usuario
 from unefa.vistas.dashboard import vista_dashboard
 from unefa.vistas.docentes import vista_docentes
 from unefa.vistas.espacios import vista_espacios
+from unefa.vistas.asignacion_aulas import vista_asignacion_aulas
 from unefa.vistas.generar_horario import vista_generar_horario
 from unefa.vistas.interfaz import (AZUL_CLARO, AZUL_OSCURO, AZUL_REY, BLANCO, BORDE, FUENTE, SECUNDARIO,
                       TEXTO, animar_entrada, escudo, informar_error, opciones)
@@ -84,6 +85,9 @@ def mostrar_aplicacion(root, usuario):
     ajustes = preferencias(usuario)
     root.ajustes_interfaz = ajustes
     activa = "Panel principal"
+    confirmar_salida = None
+    seleccion_anterior = ("", "")
+    propuestas = {}
 
     def navegar(nombre):
         abrir(nombre, actualizar=True)
@@ -96,18 +100,18 @@ def mostrar_aplicacion(root, usuario):
         "Secciones": vista_secciones,
         "Docentes": lambda p, c: vista_docentes(p, c, ajustes=ajustes),
         "Asignación de materias": vista_asignaciones,
-        "Disponibilidad": lambda p, c: vista_disponibilidad(p, c, ajustes=ajustes),
-        "Carga académica": vista_carga,
+        "Disponibilidad y carga": lambda p, c: vista_disponibilidad(p, c, ajustes=ajustes),
         "Sustituciones docentes": vista_sustituciones,
         "Aulas y laboratorios": vista_espacios,
         "Validación de datos": lambda p, c: vista_preparacion(p, c, navegar, probar),
-        "Generar horarios": lambda p, c: vista_generar_horario(p, c, navegar),
+        "Generar horarios": lambda p, c: vista_generar_horario(p, c, navegar, propuestas),
         "Horarios generados": vista_visor_horarios,
     }
     for tipo in ("sección", "docente", "aula"):
         vistas[f"Por {tipo}"] = lambda p, c, t=tipo: vista_reportes(p, c, t, ajustes["presencial"])
     if usuario.administrador:
         vistas.update({
+            "Asignación de aulas": lambda p, c: vista_asignacion_aulas(p, c, ajustes),
             "Carreras": lambda p, c: vista_catalogo(p, c, CARRERAS),
             "Usuarios": vista_usuarios,
             "Configuración": lambda p, c: vista_configuracion(p, c, ajustes),
@@ -139,7 +143,12 @@ def mostrar_aplicacion(root, usuario):
             cb_carrera.state(["disabled"])
 
     def abrir(nombre, actualizar=False):
-        nonlocal activa
+        nonlocal activa, confirmar_salida, seleccion_anterior
+        if confirmar_salida and not confirmar_salida():
+            cb_carrera.set(seleccion_anterior[0])
+            cb_periodo.set(seleccion_anterior[1])
+            return
+        confirmar_salida = None
         cambio = activa != nombre
         activa = nombre
         for widget in area.winfo_children():
@@ -151,10 +160,13 @@ def mostrar_aplicacion(root, usuario):
             if actualizar:
                 recargar_selectores()
             contexto = Contexto(usuario, carreras.get(cb_carrera.get()), periodos.get(cb_periodo.get()))
-            if nombre in ("Secciones", "Asignación de materias", "Disponibilidad", "Carga académica",
+            if nombre in ("Secciones", "Asignación de materias", "Disponibilidad y carga",
                           "Validación de datos", "Sustituciones docentes") and contexto.periodo is not None:
                 verificar_migracion()
-            vistas[nombre](contenido, contexto)
+            seleccion_anterior = cb_carrera.get(), cb_periodo.get()
+            resultado = vistas[nombre](contenido, contexto)
+            if nombre in ("Disponibilidad y carga", "Asignación de aulas"):
+                confirmar_salida = resultado
             if cambio and ajustes["animaciones"]:
                 animar_entrada(contenido)
         except (Error, ValueError) as error:
@@ -163,7 +175,16 @@ def mostrar_aplicacion(root, usuario):
     pie = tk.Frame(lateral, bg=AZUL_OSCURO, pady=9)
     pie.pack(side="bottom", fill="x", padx=12)
     tk.Frame(pie, bg="#263A68", height=1).pack(fill="x", pady=(0, 5))
+    def cerrar_ventana():
+        if not confirmar_salida or confirmar_salida():
+            root.destroy()
+
+    root.protocol("WM_DELETE_WINDOW", cerrar_ventana)
+
     def cerrar_sesion():
+        if confirmar_salida and not confirmar_salida():
+            return
+        root.protocol("WM_DELETE_WINDOW", root.destroy)
         cerrar_lectura()
         vista_login(root, mostrar_aplicacion)
 

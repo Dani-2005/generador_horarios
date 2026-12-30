@@ -4,13 +4,14 @@ from dataclasses import replace
 from datetime import date
 from queue import Empty, Queue
 from threading import Thread
-from tkinter import messagebox, ttk
+from tkinter import ttk
 
 from mysql.connector import Error
 
 from unefa import sustituciones as su
 from unefa.horarios import celdas
 from unefa.vigencias import limites
+from unefa.vistas.interfaz import advertir, confirmar_accion, mostrar_guardado
 from unefa.vistas.interfaz import avisar_seleccion, dialogo, informar_error, llenar, opciones, tabla, titulo
 from unefa.vistas.vigencia import leer_fecha
 from unefa.vistas.visor_horarios import hora
@@ -111,7 +112,7 @@ def revisar(padre, ctx, fila, actualizar):
                                      f["nombre_asignatura"], f["anterior"], f["nuevo"])) for f in lineas))
 
     def resolver(estado):
-        if not messagebox.askyesno("Resolver solicitud", f"¿Cambiar la solicitud #{pk} a «{estado}»?", parent=ventana):
+        if not confirmar_accion("Resolver solicitud", f"¿Cambiar la solicitud #{pk} a «{estado}»?", parent=ventana):
             return
         try:
             su.resolver(ctx, pk, estado)
@@ -120,6 +121,7 @@ def revisar(padre, ctx, fila, actualizar):
             return
         ventana.destroy()
         actualizar()
+        mostrar_guardado(padre)
 
     acciones = barra(cuerpo)
     if fila["estado"] in ("Pendiente", "En evaluación"):
@@ -202,7 +204,7 @@ def solicitar(padre, ctx, version, actualizar):
             if fecha != fecha_cargada:
                 recargar()
                 if fecha_cargada == fecha:
-                    messagebox.showinfo("Fecha actualizada", "Vuelve a seleccionar las asignaciones de esa fecha.", parent=ventana)
+                    advertir("Fecha actualizada", "Vuelve a seleccionar las asignaciones de esa fecha.", parent=ventana)
                 return
             grupos = list(asignaciones.values())
             ids = frozenset(f["id_celda"] for i in vista.selection() for f in grupos[int(i)])
@@ -266,7 +268,8 @@ def elegir(ventana, cuerpo, anterior, ctx, escenario, origen, actualizar):
     def mostrar(resultado):
         nonlocal cambios
         if isinstance(resultado, Exception):
-            mensaje.config(text=str(resultado))
+            mensaje.config(text="Revisa los datos antes de volver a calcular.")
+            informar_error(ventana, resultado)
             return
         cambios = resultado
         def describir(destino):
@@ -298,7 +301,7 @@ def elegir(ventana, cuerpo, anterior, ctx, escenario, origen, actualizar):
         nonlocal propuesta, pendiente
         limpiar()
         nivel = alcance.current() + 1
-        if nivel == 3 and not messagebox.askyesno("Ampliar el alcance",
+        if nivel == 3 and not confirmar_accion("Ampliar el alcance",
                 "¿Permites proponer movimientos de otras materias de las mismas secciones?", parent=ventana):
             return
         propuesta = replace(escenario, solicitud=replace(s, entra=personas[candidato.get()], nivel=nivel))
@@ -336,10 +339,11 @@ def elegir(ventana, cuerpo, anterior, ctx, escenario, origen, actualizar):
         except (Error, ValueError) as error:
             informar_error(ventana, error)
             return
-        messagebox.showinfo("Solicitud pendiente", f"Solicitud #{pk} registrada. Abre «Ver detalle» para aprobarla.",
-                            parent=ventana)
+        padre = ventana.master
         ventana.destroy()
         actualizar()
+        mostrar_guardado(padre, titulo="Solicitud pendiente",
+                         mensaje=f"Solicitud #{pk} registrada. Abre «Ver detalle» para aprobarla.")
 
     def regresar():
         paso.destroy()
