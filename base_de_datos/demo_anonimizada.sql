@@ -142,6 +142,7 @@ CREATE TABLE `materias` (
   `horas_teoricas` tinyint NOT NULL DEFAULT '0',
   `horas_practicas` tinyint NOT NULL DEFAULT '0',
   `horas_laboratorio` tinyint NOT NULL DEFAULT '0',
+  `requiere_laboratorio` tinyint(1) NOT NULL DEFAULT '0',
   `horas_semanales` tinyint GENERATED ALWAYS AS (((`horas_teoricas` + `horas_practicas`) + `horas_laboratorio`)) STORED,
   PRIMARY KEY (`id_materia`),
   UNIQUE KEY `codigo_materia` (`codigo_materia`),

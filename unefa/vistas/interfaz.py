@@ -487,8 +487,12 @@ def mostrar_aviso(padre, titulo, dibujar, *, animar=True, mensaje=None, acciones
 
     ventana.bind("<Destroy>", restaurar, add="+")
 
-    def cerrar_aviso(evento=None):
+    def cerrar_aviso(evento=None, *, devolver_foco=False):
         if ventana.winfo_exists():
+            # En Windows, destruir primero el aviso puede dejar la aplicación
+            # sin foco incluso al volver a pulsar en un campo de texto.
+            if devolver_foco and padre.winfo_exists():
+                padre.focus_set()
             ventana.destroy()
         return "break"
 
@@ -508,9 +512,7 @@ def mostrar_aviso(padre, titulo, dibujar, *, animar=True, mensaje=None, acciones
             t = min(1, (monotonic() - inicio_salida) / .24)
             if not animar or not alfa or t >= 1:
                 pendiente = None
-                cerrar_aviso()
-                if devolver_foco and origen.winfo_exists():
-                    padre.focus_set()
+                cerrar_aviso(devolver_foco=devolver_foco)
                 return
             intensidad = alfa * (1 - t*t*(3 - 2*t))
             ventana.attributes("-alpha", intensidad)
@@ -550,7 +552,7 @@ def mostrar_aviso(padre, titulo, dibujar, *, animar=True, mensaje=None, acciones
     ventana.bind("<FocusOut>", al_cambiar_foco, add="+")
     al_volver = origen.bind("<FocusIn>", al_cambiar_foco, add="+")
     al_minimizar = origen.bind("<Unmap>", al_ocultar, add="+")
-    fondo.bind("<Button-1>", cerrar_aviso)
+    fondo.bind("<Button-1>", lambda _: cerrar_aviso(devolver_foco=True))
     ventana.protocol("WM_DELETE_WINDOW", cerrar_aviso)
     ventana.resizable(False, False)
     icono = tk.Canvas(cuerpo, width=96, height=96, bg=FONDO, highlightthickness=0)

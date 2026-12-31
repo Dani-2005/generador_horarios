@@ -52,8 +52,6 @@ class MovilidadTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "planta baja"):
             self.generar()
 
-    def test_laboratorio_no_accesible(self):
-        self.aulas[1]["tipo_espacio"] = "Laboratorio"
+    def test_horas_de_laboratorio_en_aula_accesible(self):
         self.plan[0]["horas_laboratorio"] = 1
-        with self.assertRaisesRegex(ValueError, "laboratorio en planta baja"):
-            self.generar()
+        self.assertEqual(self.generar(), {1: 1, 2: 1})

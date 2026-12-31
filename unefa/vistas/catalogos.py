@@ -36,6 +36,7 @@ class Catalogo:
     por_carrera: bool = False
     historico: str = ""
     por_periodo: bool = False
+    ayuda_formulario: str = ""
 
 
 FUENTES = {
@@ -62,7 +63,7 @@ def pares(consulta, parametros=()):
 ELEMENTOS = {
     "docentes": "un docente", "carreras": "una carrera", "semestres": "un semestre",
     "periodos_academicos": "un período académico", "secciones": "una sección",
-    "materias": "una materia", "espacios": "un aula o laboratorio",
+    "materias": "una materia", "espacios": "un aula",
 }
 
 
@@ -214,6 +215,8 @@ def vista_catalogo(padre, contexto, catalogo, acciones=None, mostrar_titulo=True
                     datos["cedula"] = datos["cedula"].upper()
                     if pk is not None and datos["id_dedicacion"] != actual["id_dedicacion"]:
                         datos["carga_base"] = None
+                if catalogo.tabla == "espacios" and "laboratorio" in datos["tipo_espacio"].casefold():
+                    raise ValueError("Los laboratorios se coordinan entre docentes. Registra solo aulas de clase.")
                 if catalogo.tabla == "espacios" and any(
                     datos[campo] is not None and datos[campo] < 0
                     for campo in ("capacidad_normal", "capacidad_actual")
@@ -261,14 +264,20 @@ def vista_catalogo(padre, contexto, catalogo, acciones=None, mostrar_titulo=True
                             cursor.execute(sql, (*datos.values(), pk))
                     else:
                         escribir(sql, (*datos.values(), pk))
+                ventana.grab_release()
                 ventana.destroy()
                 cargar()
-                mostrar_guardado(padre)
+                mostrar_guardado(entrada if filtro.get() else padre)
             except (Error, ValueError) as error:
                 informar_error(ventana if ventana.winfo_exists() else padre, error)
 
+        fila_guardar = len(variables)
+        if catalogo.ayuda_formulario:
+            ttk.Label(cuerpo, text=catalogo.ayuda_formulario, style="Muted.TLabel", wraplength=430).grid(
+                row=fila_guardar, column=0, columnspan=2, sticky="w", pady=(4, 0))
+            fila_guardar += 1
         ttk.Button(cuerpo, text="Guardar", style="Primary.TButton", command=guardar).grid(
-            row=len(variables), column=1, sticky="e", pady=(10, 0),
+            row=fila_guardar, column=1, sticky="e", pady=(10, 0),
         )
         ventana.bind("<Escape>", lambda _: ventana.destroy())
 

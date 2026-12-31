@@ -16,15 +16,18 @@ MATERIAS = Catalogo(
      Campo("id_semestre", "Semestre", fuente="semestre"),
      Campo("horas_teoricas", "Horas teóricas", "int"),
      Campo("horas_practicas", "Horas prácticas", "int"),
-     Campo("horas_laboratorio", "Horas de laboratorio", "int")),
+     Campo("horas_laboratorio", "Horas de laboratorio", "int"),
+     Campo("requiere_laboratorio", "¿Requiere salón de laboratorio?", "bool")),
     (("codigo_materia", "Código", 95), ("nombre_asignatura", "Asignatura", 230),
      ("numero_semestre", "Semestre", 82), ("horas_teoricas", "Teoría", 72),
      ("horas_practicas", "Práctica", 72), ("horas_laboratorio", "Lab.", 72),
-     ("horas_semanales", "Total", 72)),
-    """SELECT m.*, s.numero_semestre
+     ("horas_semanales", "Total", 72), ("usa_lab", "Requiere lab.", 112)),
+    """SELECT m.*, s.numero_semestre, IF(m.requiere_laboratorio, 'Sí', 'No') AS usa_lab
        FROM materias m JOIN semestres s USING (id_semestre)
        WHERE s.id_carrera = %s ORDER BY s.numero_semestre, m.nombre_asignatura""",
     True, "SELECT 1 FROM celdas_horario WHERE id_materia = %s LIMIT 1",
+    ayuda_formulario="Actívalo para evitar cruces con otras materias que usan laboratorio. "
+                     "Se aplica a todas las secciones y períodos. El horario mantiene el aula normal.",
 )
 
 
@@ -33,15 +36,16 @@ SISTEMAS = replace(
     nombre="Pensum de Sistemas · Diurno 2010",
     columnas=(*MATERIAS.columnas[:3], ("horas_teoricas", "T", 38), ("horas_practicas", "P", 38),
               ("horas_laboratorio", "L", 38), ("horas_semanales", "Total", 50),
-              ("uc", "UC", 42), ("requisitos", "Requisitos", 176)),
-    consulta="""SELECT m.*, s.numero_semestre, p.uc, p.requisitos
+              ("uc", "UC", 42), ("usa_lab", "Requiere lab.", 112), ("requisitos", "Requisitos", 176)),
+    consulta="""SELECT m.*, s.numero_semestre, IF(m.requiere_laboratorio, 'Sí', 'No') AS usa_lab,
+                       p.uc, p.requisitos
                 FROM materias m JOIN semestres s USING (id_semestre)
                 LEFT JOIN pensum_sistemas_2010 p ON p.codigo=m.codigo_materia AND p.semestre=s.numero_semestre
                 WHERE s.id_carrera=%s ORDER BY s.numero_semestre, m.nombre_asignatura""",
 )
 
 
-def vista_materias(padre, contexto, recargar=None):
+def vista_materias(padre, contexto, recargar=None, *, ajustes=None):
     if contexto.usuario.administrador and recargar:
         barra = ttk.Frame(padre)
         barra.pack(fill="x", pady=(0, 10))
@@ -75,4 +79,4 @@ def vista_materias(padre, contexto, recargar=None):
                 f"{g['codigo']} · {g['asignatura']} · {g['uc']} UC · Requiere {g['requisitos']} · Sin horario semanal\n"
                 f"Plan completo de {g['total']} UC. Las claves SIS- de las electivas son internas."
             )).pack(side="bottom", anchor="w", pady=(8, 0))
-    vista_catalogo(padre, contexto, SISTEMAS if sistemas else MATERIAS)
+    vista_catalogo(padre, contexto, SISTEMAS if sistemas else MATERIAS, ajustes=ajustes)

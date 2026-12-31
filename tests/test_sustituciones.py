@@ -24,7 +24,7 @@ class SustitucionesTest(TestCase):
         ]
         docentes = {i: dict(materias={i if i != 3 else 1}, nombre=str(i), carga=3,
                             requiere_planta_baja=False) for i in (1, 2, 3)}
-        salones = {1: dict(planta=2, tipo_espacio="Aula"), 2: dict(planta=1, tipo_espacio="Laboratorio")}
+        salones = {1: dict(planta=2, tipo_espacio="Aula"), 2: dict(planta=1, tipo_espacio="Aula")}
         s = Solicitud(9, INICIO, None, 1, 3, frozenset({1}), "Retiro")
         self.e = Escenario(s, {f["id_celda"]: f for f in clases}, [clases], {1, 2}, docentes,
                            {(i, *k) for i in docentes for k in franjas}, salones, franjas)
@@ -116,7 +116,7 @@ class SustitucionesTest(TestCase):
         self.e.propios[1]["horas_laboratorio"] = 1
         self.e.solicitud = replace(self.e.solicitud, nivel=2)
         self.e.disponibles.remove((3, 1, 1))
-        self.assertEqual(self.e.proponer(), {1: (3, 1, 3, 2)})
+        self.assertEqual(self.e.proponer(), {1: (3, 1, 3, 1)})
 
     def test_continuidad_con_otra_clase_fija(self):
         self.e.propios[2]["id_materia"] = 1

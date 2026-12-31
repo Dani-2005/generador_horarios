@@ -3,7 +3,7 @@ from tkinter import Listbox, StringVar, ttk
 
 from mysql.connector import Error
 
-from unefa.asignacion_aulas import ASIGNADOS, exigir_espacio
+from unefa.asignacion_aulas import AULA_FIJA, ASIGNADOS, exigir_espacio
 from unefa.vistas.catalogos import Campo, Catalogo, SEMESTRES, pares, vista_catalogo
 from unefa.conexion import consultar, transaccion
 from unefa.distribucion import es_defensa, es_matematica, leer_reparto
@@ -26,7 +26,7 @@ SECCIONES = Catalogo(
        FROM secciones s JOIN semestres n USING (id_semestre)
        JOIN turnos_academicos t USING (id_turno)
        JOIN estatus_secciones e USING (id_estatus_seccion)
-       LEFT JOIN espacios a USING (id_espacio)
+       LEFT JOIN espacios a ON a.id_espacio=s.id_espacio AND LOWER(a.tipo_espacio) NOT LIKE '%laboratorio%'
        WHERE n.id_carrera = %s AND s.id_periodo = %s
        ORDER BY n.numero_semestre, LENGTH(s.identificador), s.identificador""",
     True, "SELECT 1 FROM celdas_horario WHERE id_seccion = %s LIMIT 1",
@@ -128,7 +128,7 @@ def vista_semestres(padre, contexto):
                    FROM semestres n
                    LEFT JOIN secciones s ON s.id_semestre = n.id_semestre AND s.id_periodo = %s
                    LEFT JOIN turnos_academicos t USING (id_turno)
-                   LEFT JOIN espacios a USING (id_espacio)
+                   LEFT JOIN espacios a ON a.id_espacio=s.id_espacio AND LOWER(a.tipo_espacio) NOT LIKE '%laboratorio%'
                    LEFT JOIN estatus_secciones e USING (id_estatus_seccion)
                    WHERE n.id_semestre = %s AND n.id_carrera = %s
                    ORDER BY LENGTH(s.identificador), s.identificador""",
@@ -285,7 +285,7 @@ def vista_asignaciones(padre, contexto):
     cargar()
 
 
-def asignaciones(padre, contexto, seccion, preferido=None, al_guardar=None):
+def asignaciones(padre, contexto, seccion, preferido=None, al_guardar=None, *, materia_inicial=None):
     try:
         with transaccion() as cursor:
             semestre = seccion_del_periodo(cursor, contexto, seccion)
@@ -378,11 +378,11 @@ def asignaciones(padre, contexto, seccion, preferido=None, al_guardar=None):
 
     def cargar():
         filas = consultar(
-            """SELECT ms.id_ms, ms.id_materia, ms.id_docente, m.nombre_asignatura,
+            f"""SELECT ms.id_ms, ms.id_materia, ms.id_docente, m.nombre_asignatura,
                       CONCAT_WS(' ', d.primer_nombre, d.primer_apellido) AS docente,
-                      ms.id_aula_obligatoria, a.nombre_ubicacion AS aula, ms.reparto_bloques
+                      a.id_espacio AS id_aula_obligatoria, a.nombre_ubicacion AS aula, ms.reparto_bloques
                FROM materia_seccion ms JOIN materias m USING (id_materia)
-               LEFT JOIN espacios a ON a.id_espacio=ms.id_aula_obligatoria
+               {AULA_FIJA}
                LEFT JOIN docentes d USING (id_docente)
                WHERE ms.id_seccion = %s AND m.id_semestre = %s ORDER BY m.nombre_asignatura""", (seccion, semestre),
         )
@@ -397,7 +397,7 @@ def asignaciones(padre, contexto, seccion, preferido=None, al_guardar=None):
         materia = ficha.get(materias.get(cb_materia.get()), {"horas_semanales": 0})
         editar_reparto(materia, actual.get("reparto_bloques"))
         cb_aula.set(next((nombre for nombre, pk in aulas.items() if pk == actual.get("id_aula_obligatoria")),
-                         "Aula inactiva · elige otra opción"))
+                         f"{actual.get('aula') or 'Aula'} · fuera de la asignación activa"))
         if valor is None:
             valor = actual.get("id_docente")
         docentes.clear()
@@ -429,7 +429,7 @@ def asignaciones(padre, contexto, seccion, preferido=None, al_guardar=None):
         try:
             docente = docentes.get(cb_docente.get())
             if cb_aula.get() not in aulas:
-                raise ValueError("Cambia el salón inactivo o selecciona Automático.")
+                raise ValueError("Elige un salón asignado a la carrera en este período o selecciona Automático.")
             aula = aulas[cb_aula.get()]
             division = leer_campos()
             partes = leer_reparto(ficha[materia], division)
@@ -441,7 +441,7 @@ def asignaciones(padre, contexto, seccion, preferido=None, al_guardar=None):
                 division = "+".join(map(str, partes))
             with transaccion() as cursor:
                 actual = seccion_del_periodo(cursor, contexto, seccion)
-                cursor.execute("SELECT horas_laboratorio, horas_semanales, nombre_asignatura FROM materias "
+                cursor.execute("SELECT horas_semanales, nombre_asignatura FROM materias "
                                "WHERE id_materia = %s AND id_semestre = %s FOR SHARE",
                                (materia, actual))
                 asignatura = cursor.fetchone()
@@ -451,14 +451,6 @@ def asignaciones(padre, contexto, seccion, preferido=None, al_guardar=None):
                     raise ValueError("La carga de la materia cambió. Vuelve a abrir la asignación.")
                 if aula is not None:
                     exigir_espacio(cursor, contexto, aula)
-                    cursor.execute("""SELECT tipo_espacio FROM espacios JOIN estatus_espacios USING(id_estatus_espacio)
-                                      WHERE id_espacio=%s AND estatus='Activo'
-                                      AND TRIM(tipo_espacio) NOT IN ('Ambiente','Referencia SICEU') FOR SHARE""", (aula,))
-                    espacio = cursor.fetchone()
-                    if not espacio:
-                        raise ValueError("El salón ya no está disponible.")
-                    if asignatura["horas_laboratorio"] and "laboratorio" not in espacio["tipo_espacio"].casefold():
-                        raise ValueError("Esta materia requiere laboratorio. Elige uno o usa Automático.")
                 if docente is not None:
                     cursor.execute(
                         """SELECT 1 FROM docentes d JOIN docentes_materias dm USING (id_docente)
@@ -490,4 +482,11 @@ def asignaciones(padre, contexto, seccion, preferido=None, al_guardar=None):
     botones.pack(fill="x", pady=6)
     ttk.Button(botones, text="Guardar asignación", style="Primary.TButton", command=guardar).pack(side="right")
     cargar()
+    if materia_inicial is not None:
+        cb_materia.set(next(nombre for nombre, pk in materias.items() if pk == materia_inicial))
+        for pk, fila in seleccionadas.items():
+            if fila["id_materia"] == materia_inicial:
+                listado.selection_set(str(pk))
+                listado.see(str(pk))
+                break
     cargar_docentes(preferido)

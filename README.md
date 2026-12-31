@@ -51,7 +51,7 @@ python app.py --crear-superadmin --pedir-clave-db
 python app.py --pedir-clave-db
 ```
 
-4. Selecciona **Ingeniería de Sistemas → Prueba 15 secciones**. En **Planificación → Horarios generados** puedes consultar el horario guardado. El período tiene cinco aulas y tres laboratorios.
+4. Selecciona **Ingeniería de Sistemas → Prueba 15 secciones**. En **Planificación → Horarios generados** puedes consultar el horario guardado. La copia incluye cinco aulas y tres laboratorios históricos. Antes de volver a generar, asigna suficientes aulas de clase en Infraestructura.
 
 La copia incluye 67 docentes con identidades ficticias, 5 períodos y 89 secciones. Se omitieron las cuentas y la bitácora. Algunos registros de disponibilidad son anteriores al límite semanal y requieren ajustar los bloques al editarlos. La primera generación puede tardar más porque las referencias de búsqueda se guardan en cada equipo.
 
@@ -87,15 +87,21 @@ Como superadministrador, selecciona carrera y período en la barra superior y ab
 
 Cada período nuevo necesita una asignación. Varias carreras pueden usar el mismo salón en horas distintas. El patio de Defensa en terreno queda aparte. Al retirar un salón obligatorio, revisa **Asignación de materias** antes de generar. Los horarios históricos se conservan.
 
-**Generar horarios** muestra los bloques semanales que necesitan un espacio y la capacidad teórica de los espacios asignados. La capacidad real depende de las ocupaciones de otras carreras, los laboratorios, la accesibilidad y la disponibilidad docente.
+**Generar horarios** muestra los bloques semanales que necesitan un espacio y la capacidad teórica de los espacios asignados. La capacidad real depende de las ocupaciones de otras carreras, la accesibilidad y la disponibilidad docente.
 
-En **Infraestructura → Aulas y laboratorios**, escribe el número de salón en **Ubicación**. El sistema reconoce `1-15` como planta baja y `2-09` como planta alta. El campo **Código** corresponde al identificador interno. Para un laboratorio con ubicación confirmada, puedes anteponer el número al nombre, por ejemplo `1-05 Laboratorio`. Si falta el número, la planta aparece como **Sin identificar**.
+Las horas de laboratorio del pénsum se suman a las horas de clase en el aula normal. Los docentes acuerdan el uso del laboratorio. Las asignaciones antiguas que fijaban un laboratorio se tratan como **Automático** al planificar. Los horarios guardados conservan sus ubicaciones originales.
 
-En **Gestión docente → Docentes → Nuevo** o **Editar**, usa los interruptores **Aprobado por Desarrollo Docente** y **Requiere clases en planta baja**. Cada uno muestra **Sí** o **No**. Pulsa **Guardar** para aplicar los cambios. El requisito de planta baja se aplica a todas las materias y períodos de ese docente. El sistema solo acepta espacios confirmados de planta baja, incluidos los laboratorios. Los horarios ya publicados se conservan.
+En **Gestión académica → Pensum**, selecciona una materia y pulsa **Editar**. Activa **¿Requiere salón de laboratorio?** y pulsa **Guardar** si sus docentes deben coordinar el uso del laboratorio. La columna **Requiere lab.** muestra la selección. El interruptor empieza en **No**, incluso en materias con horas de laboratorio. Es independiente de las horas del pénsum y se aplica a todas las secciones y períodos de la materia.
+
+Al generar de nuevo, el motor intenta separar las clases de las materias marcadas dentro de la carrera y período. Como los docentes deciden cuándo harán las prácticas, se consideran todos los bloques de esas materias. Los avisos de las versiones guardadas también usan la selección vigente, sin mover clases. Si hay coincidencias, pulsa **Ver cruces de laboratorio** en **Generar horarios** o **Horarios generados**. El aviso reúne las clases por día y tramo horario e indica sección, materia y docente. Puedes guardar, revisar y publicar con coincidencias.
+
+En **Infraestructura → Aulas**, escribe el número de salón en **Ubicación**. El sistema reconoce `1-15` como planta baja y `2-09` como planta alta. El campo **Código** corresponde al identificador interno. Si falta el número, la planta aparece como **Sin identificar**.
+
+En **Gestión docente → Docentes → Nuevo** o **Editar**, usa los interruptores **Aprobado por Desarrollo Docente** y **Requiere clases en planta baja**. Cada uno muestra **Sí** o **No**. Pulsa **Guardar** para aplicar los cambios. El requisito de planta baja se aplica a todas las materias y períodos de ese docente. El sistema solo acepta espacios confirmados de planta baja. Los horarios ya publicados se conservan.
 
 El generador favorece que distintas secciones aprovechen el mismo salón en horarios sin cruces. Por ejemplo, una sección puede usar el 2-09 el miércoles por la mañana y otra por la tarde o el viernes. El resumen indica cuántos espacios se utilizan y cuántos reciben a varias secciones durante la semana. El patio de terreno queda fuera del recuento.
 
-El generador intenta mantener el mismo salón para clases consecutivas de una sección. Si necesita cambiarlo, favorece permanecer en la misma planta. El salón base se configura en **Gestión académica → Secciones → Editar** y se puede elegir para varias secciones. Las preferencias pueden ceder ante los requisitos de accesibilidad, laboratorio y disponibilidad.
+El generador intenta mantener el mismo salón para clases consecutivas de una sección. Si necesita cambiarlo, favorece permanecer en la misma planta. El salón base se configura en **Gestión académica → Secciones → Editar** y se puede elegir para varias secciones. Las preferencias pueden ceder ante los requisitos de accesibilidad y disponibilidad.
 
 ## Distribución de las clases
 
@@ -110,7 +116,7 @@ Varias secciones pueden compartir docente en terreno. El horario muestra **Patio
 - Matemática I, II y III se programan únicamente de lunes a viernes. Lógica Matemática puede impartirse los sábados.
 - Se prioriza la mañana incluso si queda un hueco corto. Las tardes siguen disponibles y se evitan especialmente los sábados desde las 13:00.
 - La validación estima cuántas secciones completas puede cubrir cada docente según su carga y disponibilidad. Defensa Integral se revisa aparte porque comparte los bloques de terreno.
-- Para fijar un salón, abre **Gestión docente → Asignación de materias → Materias y docentes**, elige la materia y el espacio y pulsa **Guardar asignación**. El salón es obligatorio en esa sección y período, excepto en terreno de Defensa Integral. Si hay prácticas, elige un laboratorio compatible o deja **Automático**. Al copiar el período se conserva la elección.
+- Para fijar un salón, abre **Gestión docente → Asignación de materias → Materias y docentes**, elige la materia y el espacio y pulsa **Guardar asignación**. El salón es obligatorio en esa sección y período, excepto en terreno de Defensa Integral. Al copiar el período se conserva la elección.
 
 ## Dividir horas de materia
 
@@ -122,11 +128,11 @@ El generador respeta las cantidades escritas en las nuevas generaciones. Deja to
 
 En **Planificación → Generar horarios** pulsa **Generar horario**. El resumen cuenta los bloques de mañana, tarde y huecos de todas las secciones, además de los cambios de salón entre clases consecutivas. Selecciona una sección para revisar su horario semanal.
 
-El generador guarda localmente las horas y aulas de la última propuesta por carrera y período. Si los datos coinciden, vuelve a comprobar la propuesta con las reglas actuales y ajusta los salones. La propuesta solo se guarda en MySQL al pulsar **Guardar horarios**. Si la referencia falla o cambian los datos, inicia una búsqueda completa de 25 segundos y, si falta tiempo, reintenta hasta 60 segundos más.
+El generador guarda localmente las horas y aulas de la última propuesta por carrera y período. Si los datos coinciden, vuelve a comprobar la propuesta con las reglas actuales y ajusta los salones. La propuesta solo se guarda en MySQL al pulsar **Guardar horarios**. En una búsqueda nueva con varias secciones y materias marcadas para usar laboratorio, el motor puede dedicar hasta 16 segundos a distribuir las horas según los cupos. Si esa distribución o la referencia guardada resultan incompatibles, busca con todas las restricciones durante 25 segundos y puede reintentar hasta 60 segundos más.
 
 Puedes cambiar de pestaña durante la generación. Al volver a **Generar horarios** con la misma carrera y período, recuperas la vista previa, la sección seleccionada y el nombre del horario. Si cambian los datos de planificación, vuelve a generar antes de guardar. Para conservar el horario al cerrar sesión, pulsa **Guardar horarios**.
 
-En la instalación local, **Prueba 15 secciones** usa cinco aulas y tres laboratorios. El patio queda aparte para Defensa en terreno. **Prueba 1-8** conserva sus 20 secciones. Selecciona el período en la barra superior antes de generar.
+En **Prueba 15 secciones**, revisa las aulas disponibles en **Infraestructura → Asignación de aulas**. El patio queda aparte para Defensa en terreno. **Prueba 1-8** conserva sus 20 secciones. Selecciona el período en la barra superior antes de generar.
 
 La vista previa y **Horarios generados** muestran la semana de lunes a sábado con las horas a la izquierda. Cada celda indica materia, docente y salón. Los bloques seguidos de una misma clase se agrupan y los espacios libres quedan en blanco. Pulsa **Ampliar** en la vista previa para ver la sección en una ventana más grande. En **Horarios generados**, haz clic en una clase para ver sus detalles.
 
@@ -165,7 +171,7 @@ Selecciona la carrera y el período. Tanto el superadministrador como el coordin
 El superadministrador puede planificar, generar y publicar horarios para cualquier carrera. Si desea delegar la planificación, puede crear una cuenta en **Usuarios → Nueva cuenta** y asignarle el rol de coordinador. Cada coordinador trabaja en su carrera asignada.
 
 1. Selecciona la carrera y el período en la barra superior. Si el período todavía no existe, regístralo en **Gestión académica → Períodos académicos**.
-2. En **Docentes** busca primero por cédula. El catálogo es común a todas las carreras y períodos. Registra una sola vez a cada docente y consigna la aprobación de Desarrollo Docente. Para registrar aulas, abre **Infraestructura → Aulas y laboratorios**.
+2. En **Docentes** busca primero por cédula. El catálogo es común a todas las carreras y períodos. Registra una sola vez a cada docente y consigna la aprobación de Desarrollo Docente. Para registrar aulas, abre **Infraestructura → Aulas**.
    - **Tiempo variable** se contrata por hora. Registra su carga semanal por docente y período en **Disponibilidad y carga**, hasta 10 bloques de 45 minutos. Mientras esté pendiente, el generador no le asignará clases. Para **Planta** elige Medio tiempo (18), Tiempo completo (30) o Dedicación exclusiva (36). Los topes se comparten entre carreras.
    - Selecciona una fila antes de pulsar **Editar**, **Eliminar** o **Gestionar materias**. Si no has elegido una, aparecerá el aviso «Selecciona un docente». Puedes usar **Nuevo** sin seleccionar una fila.
    - Selecciona al docente y pulsa **Gestionar materias** para consultar las materias por carrera y semestre. El coordinador ve solo su carrera y el superadministrador ve todas.
@@ -181,11 +187,11 @@ El superadministrador puede planificar, generar y publicar horarios para cualqui
    - Selecciona bloques con clics o arrastrando. Otro clic desmarca el bloque y **Esc** limpia la selección. Pulsa **Disponible** o **No disponible** para aplicar el estado a la selección.
    - La carga semanal admite desde 1 bloque hasta el máximo de la dedicación. Puedes ofrecer más bloques que la carga o guardar una disponibilidad parcial, siempre dentro de ese máximo. Si la selección lo supera, se rechaza completa. Para corregir una disponibilidad anterior excesiva, marca los bloques sobrantes como **No disponible** antes de guardar.
    - Pulsa **Guardar cambios** para confirmar la carga y los bloques juntos. Los avisos «Cambios guardados» y «Selección necesaria» desaparecen al cambiar de ventana o al cabo de ocho segundos. También puedes pulsar **Aceptar**, **Enter**, **Esc** o el fondo oscuro. Si cambias de docente o sales con cambios pendientes, elige **Guardar**, **Descartar** o **Cancelar**. Este aviso no caduca. Pulsar **Esc** o cambiar de aplicación cancela la salida y conserva la edición. Para clases en planta baja, activa **Requiere clases en planta baja** en la ficha de **Docentes**.
-5. Abre **Planificación → Validación de datos**, revisa las materias por semestre y sección y utiliza **Resolver pendiente**. La revisión comprueba datos de partida. Al generar, el motor verifica si las disponibilidades, cargas, aulas y demás restricciones pueden satisfacerse simultáneamente.
+5. Abre **Planificación → Validación de datos**. Busca una materia o sección y selecciona la fila para leer la causa y abrir la pantalla de corrección. El resumen identifica los espacios obligatorios que faltan en el período. El superadministrador puede asignar espacios en **Infraestructura → Asignación de aulas**. Con **Cambiar salón obligatorio** puedes revisar la materia concreta. Pulsa **Actualizar** para volver a validar. Al generar, el motor comprueba si todas las reglas pueden cumplirse simultáneamente.
 6. En **Planificación → Generar horarios** pulsa **Generar horario**, revisa las secciones y pulsa **Guardar horarios**. Todas las secciones son diurnas (D) y pueden tener clases de mañana y tarde según la disponibilidad docente. En **Horarios generados → Ajustar bloque** puedes mover la clase completa antes de revisar y publicar el horario. Elige el día, un intervalo consecutivo con disponibilidad docente y el aula. Puedes conservar el aula de cada bloque. El ajuste incluye los bloques ocultos por los filtros y se guarda solo si la sesión completa cumple las reglas del horario. Defensa Integral (terreno) permanece fija.
 7. En **Reportes** selecciona **Por sección**, **Por docente** o **Por aula**. Elige una versión publicada y el destinatario para ver la cuadrícula de lunes a sábado con los bloques consecutivos agrupados. Puedes exportar el horario en PDF o Excel (.xlsx). Selecciona **Toda la carrera** para consultar o exportar el listado completo.
 
-El generador da prioridad al aula base semanal desde 3.º, empezando por los semestres superiores. En 1.º y 2.º hay más flexibilidad para compartir espacios. Si un docente requiere planta baja, se intenta mantener la clase contigua en el mismo salón o en la misma planta. Tras una pausa se vuelve a priorizar el aula base. Se respetan los laboratorios y las aulas obligatorias.
+El generador da prioridad al aula base semanal desde 3.º, empezando por los semestres superiores. En 1.º y 2.º hay más flexibilidad para compartir espacios. Si un docente requiere planta baja, se intenta mantener la clase contigua en el mismo salón o en la misma planta. Tras una pausa se vuelve a priorizar el aula base. Se respetan las aulas obligatorias.
 
 Al elegir una sección individual, el PDF y el Excel usan el formato UNEFA en carta vertical, con membrete, horario de 07:00 a 22:00, aulas, profesores y espacios para firmas. Las franjas nocturnas vacías forman parte del modelo impreso. En los reportes por sección de 1.º y 2.º, el aula aparece en cada clase y los campos de aula del encabezado y la tabla inferior quedan vacíos. Desde 3.º se muestra el salón más usado y se indican las excepciones y las sesiones de materias con más de un aula. El patio de terreno no cuenta como salón.
 
@@ -195,4 +201,4 @@ Los horarios nuevos empiezan con todos los bloques presenciales. Las versiones a
 
 **Horarios generados** muestra todos los bloques de la selección, igual que **Reportes**. La aplicación no se conecta a SICEU ni a nómina.
 
-El catálogo de espacios incluido en el script único contiene el aula 2-04 con código `017` y el espacio `035` como salón de usos múltiples. En **Aulas y laboratorios** se pueden ajustar el nombre, el tipo, la capacidad y el estatus. Los códigos existentes conservan sus datos y el resultado del script señala las diferencias que requieren revisión.
+El catálogo de espacios incluido en el script único contiene el aula 2-04 con código `017` y el espacio `035` como salón de usos múltiples. En **Aulas** se pueden ajustar el nombre, el tipo, la capacidad y el estatus. Los códigos existentes conservan sus datos y el resultado del script señala las diferencias que requieren revisión.

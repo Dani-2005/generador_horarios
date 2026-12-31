@@ -7,6 +7,7 @@ from unefa.conexion import consultar
 from unefa.horarios import FRANJAS_AJUSTE, firma_sesion, sesiones_ajustables, tramos_destino
 from unefa.horarios import avanzar_estado, celdas, estado_visible, mover_bloque, versiones
 from unefa.vistas.semana import HorarioSemanal, hora
+from unefa.vistas.coordinacion import AvisoLaboratorio
 from unefa.vistas.catalogos import pares
 from unefa.vistas.interfaz import confirmar_accion, mostrar_guardado
 from unefa.vistas.interfaz import avisar_seleccion, dialogo, informar_error, opciones, titulo
@@ -32,13 +33,13 @@ def vista_visor_horarios(padre, contexto):
         "Docente": ("id_docente", "docente"),
         "Semestre": ("numero_semestre", "numero_semestre"),
         "Espacio": ("id_espacio", "codigo_aula"),
-        "Laboratorio": ("id_espacio", "codigo_aula"),
     }
     tipo = ttk.Combobox(filtro_frame, state="readonly", values=list(filtros), width=14)
     tipo.set("Sección")
     tipo.pack(side="left", padx=(0, 8))
     elemento = ttk.Combobox(filtro_frame, state="readonly", width=33)
     elemento.pack(side="left")
+    aviso_lab = AvisoLaboratorio(filtro_frame)
 
     def ver_celda(filas):
         detalle.config(text="\n".join(
@@ -57,8 +58,7 @@ def vista_visor_horarios(padre, contexto):
     def seleccionadas():
         pk = grupos.get(elemento.get())
         campo, _ = filtros[tipo.get()]
-        return [f for f in almacen if (elemento.get() == "Todos" or f[campo] == pk)
-                and (tipo.get() != "Laboratorio" or "laboratorio" in f["tipo_espacio"].casefold())]
+        return [f for f in almacen if elemento.get() == "Todos" or f[campo] == pk]
 
     def render(*_):
         clases = seleccionadas()
@@ -81,8 +81,7 @@ def vista_visor_horarios(padre, contexto):
 
         items = {
             f[campo]: texto(f)
-            for f in almacen if (tipo.get() != "Laboratorio" or "laboratorio" in f["tipo_espacio"].casefold())
-            and (campo != "id_espacio" or f[campo] is not None)
+            for f in almacen if (campo != "id_espacio" or f[campo] is not None)
         }
         grupos.clear()
         grupos.update(opciones(elemento, sorted(items.items(), key=lambda item: item[1]), vacio="Todos"))
@@ -91,6 +90,7 @@ def vista_visor_horarios(padre, contexto):
     def cargar_version(*_):
         version = versiones_por_etiqueta.get(selector.get())
         almacen[:] = celdas(contexto, version["id_horario_maestro"]) if version else []
+        aviso_lab.actualizar(almacen)
         siguiente = {"Borrador": "Marcar como revisado", "Revisado": "Publicar"}
         texto = siguiente.get(version["estado"]) if version else None
         ajustar.state(["!disabled"] if version and version["estado"] == "Borrador" else ["disabled"])

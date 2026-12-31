@@ -4,9 +4,15 @@ from unefa.conexion import consultar, transaccion
 from unefa.distribucion import es_defensa
 
 ACTIVOS = """FROM espacios JOIN estatus_espacios USING(id_estatus_espacio)
-             WHERE estatus='Activo' AND TRIM(tipo_espacio) NOT IN ('Ambiente','Referencia SICEU')"""
+             WHERE estatus='Activo' AND TRIM(tipo_espacio) NOT IN ('Ambiente','Referencia SICEU')
+             AND LOWER(tipo_espacio) NOT LIKE '%laboratorio%'"""
 ASIGNADOS = ACTIVOS + """ AND id_espacio IN (SELECT id_espacio FROM espacios_carrera_periodo
                                             WHERE id_carrera=%s AND id_periodo=%s)"""
+
+
+# Las asignaciones antiguas a laboratorios equivalen a Automático.
+AULA_FIJA = """LEFT JOIN espacios a ON a.id_espacio=ms.id_aula_obligatoria
+               AND LOWER(a.tipo_espacio) NOT LIKE '%laboratorio%'"""
 
 
 def catalogo():
@@ -16,7 +22,7 @@ def catalogo():
 
 def seleccion(carrera, periodo):
     return {f["id_espacio"] for f in consultar(
-        "SELECT id_espacio FROM espacios_carrera_periodo WHERE id_carrera=%s AND id_periodo=%s",
+        "SELECT id_espacio " + ASIGNADOS,
         (carrera, periodo))}
 
 
@@ -34,7 +40,7 @@ def guardar_aulas(contexto, ids, anteriores):
                        (contexto.periodo,))
         if not cursor.fetchone():
             raise ValueError("El período ya no existe.")
-        cursor.execute("SELECT id_espacio FROM espacios_carrera_periodo WHERE id_carrera=%s AND id_periodo=%s FOR UPDATE", clave)
+        cursor.execute("SELECT id_espacio " + ASIGNADOS + " FOR UPDATE", clave)
         if {f["id_espacio"] for f in cursor.fetchall()} != anteriores:
             raise ValueError("La asignación cambió. Vuelve a abrir esta pantalla.")
         cursor.execute("SELECT id_espacio " + ACTIVOS + " FOR SHARE")

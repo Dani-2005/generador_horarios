@@ -54,7 +54,7 @@ def cargar_prueba(contexto):
                           WHERE estatus='Activo' AND tipo_espacio='Aula' ORDER BY codigo_aula LIMIT 2""")
         aulas = cursor.fetchall()
         if len(aulas) < 2:
-            raise ValueError("Activa dos aulas en Aulas y laboratorios para cargar el ejemplo.")
+            raise ValueError("Activa dos aulas en Aulas para cargar el ejemplo.")
         cursor.execute("""SELECT id_turno, id_bloque FROM bloques_horas JOIN turnos_academicos USING (id_turno)
                           WHERE nombre_turno='Diurno' ORDER BY bloques_horas.hora_inicio""")
         bloques = cursor.fetchall()

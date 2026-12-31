@@ -1,5 +1,5 @@
 """Sustituciones fechadas y reparación local de horarios publicados."""
-from collections import Counter, defaultdict
+from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date, timedelta
 
@@ -220,7 +220,6 @@ class Escenario:
             agenda = defaultdict(list)
             carga = defaultdict(set)
             cursos = []
-            laboratorios = Counter()
             for f in tramo:
                 i = f["id_celda"]
                 docente, dia, bloque, aula = cambios.get(i, valores(f))
@@ -241,8 +240,6 @@ class Escenario:
                     ocupados.append((i, franja, f.get("terreno")))
                 if grupo(f) in afectados:
                     cursos.append({**f, **franja})
-                    tipo = self.aulas.get(aula, {}).get("tipo_espacio", "")
-                    laboratorios[grupo(f)] += "laboratorio" in tipo.casefold()
             for docente in {c[0] for c in cambios.values()} - {None}:
                 if len(carga[docente]) > self.docentes[docente]["carga"]:
                     raise ValueError("La sustitución supera la carga semanal disponible.")
@@ -250,8 +247,6 @@ class Escenario:
             for (tipo, seccion, _), clases in agenda.items():
                 if tipo == "sección" and any(i in cambios for i, _, _ in clases):
                     verificar_almuerzo([franja for _, franja, _ in clases])
-            if any(laboratorios[grupo(f)] < f["horas_laboratorio"] for f in cursos):
-                raise ValueError("La propuesta no conserva las horas de laboratorio.")
 
     def proponer(self):
         s = self.solicitud
@@ -356,13 +351,8 @@ class Escenario:
                             + int(f["id_bloque"] in fijos) for f in franjas]
                     exigir_almuerzo(modelo, franjas, usos)
         for curso, materia in cursos.items():
-            horas = materia["horas_laboratorio"]
-            laboratorio = [v for i, alternativas in opciones.items() if grupo(self.propios[i]) == curso
-                           for (_, _, _, a), v in alternativas if a is not None and "laboratorio" in self.aulas[a]["tipo_espacio"].casefold()]
             for tramo in self.tramos:
                 fijas = [f for f in tramo if grupo(f) == curso and f["id_celda"] not in movibles]
-                lab_fijas = sum("laboratorio" in f["tipo_espacio"].casefold() for f in fijas)
-                modelo.Add(sum(laboratorio) + lab_fijas >= horas)
                 fijos = {(f["id_dia"],f["id_bloque"]) for f in fijas}
                 jornadas = defaultdict(list)
                 for (dia, bloque), franja in self.franjas.items():

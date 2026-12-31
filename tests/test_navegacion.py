@@ -4,14 +4,50 @@ from unittest.mock import patch
 from unefa.conexion import Contexto, Usuario
 from unefa.vistas.dashboard import pasos_planificacion
 from unefa.vistas.menu import GRUPOS
-from unefa.vistas.preparacion import diagnostico
+from unefa.vistas.preparacion import diagnostico, resumen_espacios
 from unefa.vistas.reportes import destinatarios_reporte
 
 
 class PlanificacionTest(unittest.TestCase):
     contexto = Contexto(Usuario(1, "admin", "Superadministrador", None), 1, 2)
     datos = {"materias": 5, "docentes": 3, "semestres": 1}
-    espacios = {"total": 3, "laboratorios": 1}
+    espacios = {"total": 3}
+
+    def validar_espacio(self, contexto=None, **datos):
+        espacios = dict(total=11, planta_baja=5)
+        fila = dict(nombre_asignatura="Redes", id_ms=1, horas_laboratorio=3, horas_semanales=6,
+                    habilitados=1, disponibles=1, requiere_baja=False)
+        fila.update(datos)
+        with patch("unefa.vistas.preparacion.consultar", return_value=[espacios]), \
+             patch("unefa.vistas.preparacion.revisar", return_value=[fila]):
+            diagnostico(contexto or self.contexto)
+        return fila
+
+    def test_redes_sin_laboratorio(self):
+        fila = self.validar_espacio()
+        self.assertIsNone(fila["destino"])
+        self.assertIsNone(self.validar_espacio(id_aula_obligatoria=7, tipo_fijo="Aula",
+                                              estatus_fijo="Activo", asignada=True)["destino"])
+        coordinador = Contexto(Usuario(2, "coord", "Coordinador", 1), 1, 2)
+        fila = self.validar_espacio(coordinador, id_aula_obligatoria=7, tipo_fijo="Aula",
+                                    estatus_fijo="Activo", asignada=False)
+        self.assertIn("superadministrador", fila["detalle"])
+        self.assertEqual(fila["destino"], "Aulas")
+
+    def test_distingue_salon_inactivo_incompatible_y_sin_asignar(self):
+        fijo = dict(id_aula_obligatoria=7, aula_fija="2-09 (024)", estatus_fijo="Activo",
+                    tipo_fijo="Aula", asignada=False, planta_fija=2)
+        fila = self.validar_espacio(**fijo)
+        self.assertIn("2-09 (024)", fila["estado"])
+        self.assertEqual(fila["destino"], "Asignación de aulas")
+        resumen = resumen_espacios([fila, fila], {"total": 11})
+        self.assertEqual(resumen.count("2-09 (024)"), 1)
+        for cambio, causa in ((dict(estatus_fijo="Inactivo"), "no está activo"),
+                              (dict(tipo_fijo="Ambiente"), "no es un espacio de clase"),
+                              (dict(requiere_baja=True), "planta baja")):
+            fila = self.validar_espacio(**(fijo | cambio))
+            self.assertIn(causa, fila["estado"])
+            self.assertEqual(fila["destino"], "Asignación de materias")
 
     def pasos(self, filas, versiones=()):
         return pasos_planificacion(self.contexto, self.datos, filas, self.espacios, versiones)

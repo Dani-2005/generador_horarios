@@ -2,6 +2,7 @@
 from collections import Counter
 from datetime import date, timedelta
 
+from unefa.asignacion_aulas import AULA_FIJA
 from unefa.conexion import consultar
 
 
@@ -67,7 +68,7 @@ def bloques(contexto, fecha, version=None, cursor=None, externas=False):
             WHERE h.id_periodo=%s AND {filtro}
         )
         SELECT c.*, solo.id_celda IS NULL AS presencial,sc.codigo_grupo,s.numero_semestre,
-               m.nombre_asignatura,m.horas_semanales,m.horas_laboratorio,
+               m.nombre_asignatura,m.horas_semanales,m.requiere_laboratorio,
                COALESCE(d.cedula,'') AS cedula,IF(c.id_docente IS NULL,'Pendiente de docente',
                CONCAT_WS(' ',d.primer_nombre,d.primer_apellido)) AS docente,
                CONCAT_WS(' ',d.primer_nombre,NULLIF(d.segundo_nombre,''),d.primer_apellido,
@@ -75,12 +76,13 @@ def bloques(contexto, fecha, version=None, cursor=None, externas=False):
                IF(c.terreno,'Patio',e.codigo_aula) AS codigo_aula,
                IF(c.terreno,'Patio',e.nombre_ubicacion) AS nombre_ubicacion,
                e.planta,COALESCE(e.tipo_espacio,'') AS tipo_espacio,ds.nombre_dia,
-               b.hora_inicio,b.hora_fin,ms.id_aula_obligatoria
+               b.hora_inicio,b.hora_fin,a.id_espacio AS id_aula_obligatoria
         FROM efectivas c
         LEFT JOIN bloques_solo_siceu solo ON solo.id_celda=c.id_celda
         JOIN secciones sc ON sc.id_seccion=c.id_seccion JOIN semestres s ON s.id_semestre=sc.id_semestre
         JOIN materias m ON m.id_materia=c.id_materia
         LEFT JOIN materia_seccion ms ON ms.id_materia=c.id_materia AND ms.id_seccion=c.id_seccion
+        {AULA_FIJA}
         LEFT JOIN docentes d ON d.id_docente=c.id_docente
         LEFT JOIN espacios e ON e.id_espacio=c.id_espacio JOIN dias_semana ds ON ds.id_dia=c.id_dia
         JOIN bloques_horas b ON b.id_bloque=c.id_bloque

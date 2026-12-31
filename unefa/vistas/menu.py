@@ -16,7 +16,7 @@ GRUPOS = (
     ("Gestión docente", (("Docentes", "\ue77b"), ("Asignación de materias", "\ue8a5"),
                          ("Disponibilidad y carga", "\ue823"),
                          ("Sustituciones docentes", "\ue8ab"))),
-    ("Infraestructura", (("Aulas y laboratorios", "\ue707"), ("Asignación de aulas", "\ue8a5"))),
+    ("Infraestructura", (("Aulas", "\ue707"), ("Asignación de aulas", "\ue8a5"))),
     ("Planificación", (("Validación de datos", "\ue73e"),
                        ("Generar horarios", "\ue945"), ("Horarios generados", "\ue787"))),
     ("Reportes", (("Por sección", "\ue902"), ("Por docente", "\ue77b"), ("Por aula", "\ue707"))),

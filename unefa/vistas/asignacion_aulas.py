@@ -21,7 +21,7 @@ def vista_asignacion_aulas(padre, contexto, ajustes):
     exigir_admin(contexto)
     espacios = catalogo()
     if not espacios:
-        ttk.Label(padre, text="Activa un espacio en Aulas y laboratorios para comenzar.").pack(anchor="w")
+        ttk.Label(padre, text="Activa un espacio en Aulas para comenzar.").pack(anchor="w")
         return
     originales = seleccion(contexto.carrera, contexto.periodo)
     variables = {}
@@ -43,9 +43,8 @@ def vista_asignacion_aulas(padre, contexto, ajustes):
 
     def actualizar():
         ids = elegidos()
-        labs = sum("laboratorio" in e["tipo_espacio"].casefold() for e in espacios if e["id_espacio"] in ids)
         cambio = ids != originales
-        resumen.configure(text=f"{len(ids)} de {len(espacios)} espacios asignados   ·   {labs} laboratorios"
+        resumen.configure(text=f"{len(ids)} de {len(espacios)} aulas asignadas"
                           + ("   ·   Cambios sin guardar" if cambio else ""))
         guardar_btn.state(["!disabled"] if cambio else ["disabled"])
 

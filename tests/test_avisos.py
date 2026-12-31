@@ -6,6 +6,7 @@ from unittest.mock import patch
 from unefa.conexion import Contexto, Usuario
 from unefa.vistas.catalogos import CARRERAS, vista_catalogo
 from unefa.vistas.interfaz import confirmar_accion
+from unefa.vistas.materias import SISTEMAS
 
 
 def controles(padre, tipo):
@@ -28,6 +29,49 @@ class AvisosTest(unittest.TestCase):
 
     def pulsar(self, texto):
         next(b for b in controles(self.root, ttk.Button) if b.cget("text") == texto).invoke()
+
+    @patch("unefa.vistas.catalogos.transaccion")
+    @patch("unefa.vistas.catalogos.consultar")
+    def test_buscar_despues_de_editar_materia(self, consultar, transaccion):
+        fila = dict(id_materia=1, codigo_materia="BD", nombre_asignatura="Bases de Datos",
+                    numero_semestre=5, id_semestre=5, horas_teoricas=3, horas_practicas=0,
+                    horas_laboratorio=3, horas_semanales=6, uc=4, requisitos="", usa_lab="No",
+                    requiere_laboratorio=0)
+        consultar.side_effect = lambda sql, args: ([fila] if sql == SISTEMAS.consulta
+                                                  else [dict(id_semestre=5, nombre="5.º semestre")])
+        panel = ttk.Frame(self.root)
+        panel.pack()
+        vista_catalogo(panel, Contexto(Usuario(2, "QA", "Coordinador", 1), 1, 2), SISTEMAS)
+        entrada = next(controles(panel, ttk.Entry))
+        tabla = next(controles(panel, ttk.Treeview))
+        self.root.update()
+        for animar in (False, True):
+            self.root.ajustes_interfaz["animaciones"] = animar
+            entrada.focus_set()
+            entrada.insert(0, "base")
+            tabla.selection_set("1")
+            tabla.focus_set()
+            self.pulsar("Editar")
+            self.root.update()
+            next(controles(self.root.grab_current(), tk.Checkbutton)).invoke()
+            self.pulsar("Guardar")
+            self.root.update()
+            self.pulsar("Aceptar")
+            self.root.after(400, self.root.quit)
+            self.root.mainloop()
+            self.assertIsNone(self.root.grab_current())
+            self.assertFalse(list(controles(panel, tk.Toplevel)))
+            self.assertIs(self.root.focus_get(), entrada)
+            self.assertEqual(entrada.get(), "base")
+            entrada.event_generate("<ButtonPress-1>", x=10, y=8)
+            entrada.event_generate("<ButtonRelease-1>", x=10, y=8)
+            entrada.event_generate("<End>")
+            entrada.event_generate("<BackSpace>")
+            self.root.update()
+            self.assertEqual(entrada.get(), "bas")
+            entrada.event_generate("<Escape>")
+            self.root.update()
+            self.assertEqual(entrada.get(), "")
 
     @patch("unefa.vistas.catalogos.consultar", return_value=[])
     @patch("unefa.vistas.catalogos.transaccion")

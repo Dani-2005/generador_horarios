@@ -5,6 +5,7 @@ from tkinter import BooleanVar, ttk
 
 from mysql.connector import Error
 
+from unefa.asignacion_aulas import AULA_FIJA
 from unefa.conexion import consultar, transaccion
 from unefa.secciones import completar_materias
 from unefa.vistas.interfaz import advertir, mostrar_guardado
@@ -17,13 +18,14 @@ def verificar_migracion():
            WHERE table_schema = DATABASE() AND
              ((column_name = 'id_periodo' AND table_name = 'secciones')
               OR (column_name = 'planta' AND table_name = 'espacios')
+              OR (column_name = 'requiere_laboratorio' AND table_name = 'materias')
               OR (column_name IN ('requiere_planta_baja','carga_base') AND table_name = 'docentes')
               OR (column_name IN ('id_aula_obligatoria','reparto_bloques') AND table_name = 'materia_seccion')
               OR (column_name = 'id_horario_maestro' AND table_name = 'variaciones_docentes')
               OR (column_name = 'id_celda' AND table_name = 'variacion_bloques')
               OR (column_name = 'id_celda' AND table_name = 'bloques_solo_siceu'))""",
     )
-    if filas[0]["total"] != 9:
+    if filas[0]["total"] != 10:
         raise ValueError("Actualiza la base con base_de_datos/sistema_horarios_unefa.sql para habilitar la planificación.")
 
 
@@ -67,8 +69,9 @@ def copiar_planificacion(contexto, origen, copiar_disponibilidad=False):
             raise ValueError("La carrera seleccionada ya no existe.")
         cursor.execute(
             """SELECT s.id_seccion, s.codigo_grupo, s.id_semestre, s.identificador,
-                      s.id_turno, s.id_estatus_seccion, s.id_espacio
+                      s.id_turno, s.id_estatus_seccion, base.id_espacio
                FROM secciones s JOIN semestres n USING (id_semestre)
+               LEFT JOIN espacios base ON base.id_espacio=s.id_espacio AND LOWER(base.tipo_espacio) NOT LIKE '%laboratorio%'
                WHERE n.id_carrera = %s AND s.id_periodo <=> %s ORDER BY s.id_seccion""",
             (contexto.carrera, origen),
         )
@@ -99,11 +102,12 @@ def copiar_planificacion(contexto, origen, copiar_disponibilidad=False):
             )
             destino = cursor.lastrowid
             cursor.execute(
-                """SELECT ms.id_materia, ms.id_docente, ms.id_aula_obligatoria, ms.reparto_bloques,
+                f"""SELECT ms.id_materia, ms.id_docente, a.id_espacio AS id_aula_obligatoria, ms.reparto_bloques,
                           CASE WHEN dm.id_materia IS NOT NULL
                                  AND d.aprobado_desarrollo_docente = 1 AND e.estatus = 'Activo'
                                THEN ms.id_docente END AS docente_vigente
                    FROM materia_seccion ms JOIN materias m USING (id_materia)
+                   {AULA_FIJA}
                    LEFT JOIN docentes d ON d.id_docente = ms.id_docente
                    LEFT JOIN estatus_docentes e ON e.id_estatus_docente = d.id_estatus_docente
                    LEFT JOIN docentes_materias dm ON dm.id_docente = d.id_docente AND dm.id_materia = m.id_materia

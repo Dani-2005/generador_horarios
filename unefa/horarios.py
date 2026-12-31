@@ -1,6 +1,6 @@
 """Lectura y guardado de versiones del horario UNEFA."""
 
-from unefa.asignacion_aulas import ASIGNADOS
+from unefa.asignacion_aulas import AULA_FIJA, ASIGNADOS
 from unefa.conexion import consultar, transaccion
 from unefa.vigencias import bloques, carga_externa, externos, fecha_inicial
 from unefa.distribucion import rotular_defensa, verificar_continuidad, verificar_jornadas
@@ -90,10 +90,11 @@ def _verificar_otros_horarios(cursor, contexto, filas):
     if any(not f.get("terreno") and f["id_espacio"] not in permitidos for f in filas):
         raise ValueError("El horario contiene espacios sin asignar a esta carrera en este período.")
     cursor.execute(
-        """SELECT ms.id_seccion, ms.id_materia, ms.id_aula_obligatoria
+        f"""SELECT ms.id_seccion, ms.id_materia, a.id_espacio AS id_aula_obligatoria
            FROM materia_seccion ms JOIN secciones s USING (id_seccion)
            JOIN semestres n USING (id_semestre)
-           WHERE n.id_carrera=%s AND s.id_periodo=%s AND ms.id_aula_obligatoria IS NOT NULL FOR SHARE""",
+           {AULA_FIJA}
+           WHERE n.id_carrera=%s AND s.id_periodo=%s AND a.id_espacio IS NOT NULL FOR SHARE""",
         (contexto.carrera, contexto.periodo),
     )
     fijas = {(f["id_seccion"], f["id_materia"]): f["id_aula_obligatoria"] for f in cursor.fetchall()}
@@ -184,9 +185,8 @@ def avanzar_estado(contexto, version):
         if siguiente == "Publicado":
             cursor.execute(
                 """WITH programado AS (
-                       SELECT c.id_seccion,c.id_materia,COUNT(*) AS horas,COUNT(DISTINCT c.id_docente) AS docentes,
-                              SUM(LOWER(e.tipo_espacio) LIKE '%laboratorio%') AS laboratorio
-                       FROM celdas_horario c LEFT JOIN espacios e USING(id_espacio)
+                       SELECT c.id_seccion,c.id_materia,COUNT(*) AS horas,COUNT(DISTINCT c.id_docente) AS docentes
+                       FROM celdas_horario c
                        WHERE c.id_horario_maestro=%s GROUP BY c.id_seccion,c.id_materia
                    )
                    SELECT s.codigo_grupo,m.nombre_asignatura FROM secciones s JOIN semestres n USING(id_semestre)
@@ -194,8 +194,7 @@ def avanzar_estado(contexto, version):
                    JOIN materias m USING(id_semestre)
                    LEFT JOIN programado p ON p.id_materia=m.id_materia AND p.id_seccion=s.id_seccion
                    WHERE n.id_carrera=%s AND s.id_periodo=%s AND es.estatus='Activo'
-                     AND (COALESCE(p.horas,0)<>m.horas_semanales OR p.laboratorio<m.horas_laboratorio
-                          OR p.docentes<>1)
+                     AND (COALESCE(p.horas,0)<>m.horas_semanales OR p.docentes<>1)
                    UNION ALL
                    SELECT s.codigo_grupo,m.nombre_asignatura FROM programado p JOIN secciones s USING(id_seccion)
                    JOIN estatus_secciones es USING(id_estatus_seccion) JOIN materias m USING(id_materia)
@@ -288,7 +287,7 @@ def mover_bloque(contexto, version, celda, dia, bloque, espacio, *, origen=None)
     with transaccion() as cursor:
         _bloquear_periodo(cursor, contexto)
         cursor.execute("""SELECT c.*, b.hora_inicio, b.hora_fin, m.nombre_asignatura,
-                                 m.horas_laboratorio, ms.reparto_bloques
+                                 ms.reparto_bloques
                           FROM celdas_horario c JOIN horarios_maestros h USING(id_horario_maestro)
                           JOIN bloques_horas b USING(id_bloque) JOIN materias m USING(id_materia)
                           LEFT JOIN materia_seccion ms ON ms.id_materia=c.id_materia AND ms.id_seccion=c.id_seccion
@@ -314,11 +313,6 @@ def mover_bloque(contexto, version, celda, dia, bloque, espacio, *, origen=None)
                    and f["id_materia"] == sesion[0]["id_materia"]]
         if sesion[0]["reparto_bloques"] and sum(f["id_dia"] == dia for f in materia) > len(sesion):
             raise ValueError("Ese día ya tiene una sesión de la materia. Respeta el reparto de horas indicado.")
-        if sesion[0]["horas_laboratorio"]:
-            cursor.execute("SELECT id_espacio FROM espacios WHERE LOWER(tipo_espacio) LIKE '%laboratorio%'")
-            labs = {f["id_espacio"] for f in cursor.fetchall()}
-            if sum(f["id_espacio"] in labs for f in materia) < sesion[0]["horas_laboratorio"]:
-                raise ValueError("La materia necesita más bloques de laboratorio. Conserva sus aulas o elige un laboratorio.")
         _verificar_otros_horarios(cursor, contexto, resultado)
         for f in cambios:
             cursor.execute("""UPDATE celdas_horario SET id_dia=%s,id_bloque=%s,id_espacio=%s WHERE id_celda=%s""",

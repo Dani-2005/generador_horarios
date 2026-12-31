@@ -136,6 +136,7 @@ CREATE TABLE IF NOT EXISTS materias (
   horas_teoricas      TINYINT NOT NULL DEFAULT 0,
   horas_practicas     TINYINT NOT NULL DEFAULT 0,
   horas_laboratorio   TINYINT NOT NULL DEFAULT 0,
+  requiere_laboratorio BOOLEAN NOT NULL DEFAULT FALSE,
   horas_semanales     TINYINT AS (horas_teoricas + horas_practicas + horas_laboratorio) STORED,
   CONSTRAINT fk_materias_semestre FOREIGN KEY (id_semestre) REFERENCES semestres (id_semestre),
   CONSTRAINT chk_materias_horas CHECK (horas_teoricas >= 0 AND horas_practicas >= 0 AND horas_laboratorio >= 0),
@@ -779,6 +780,16 @@ PREPARE unefa_migracion FROM @unefa_alter_accesibilidad;
 EXECUTE unefa_migracion;
 DEALLOCATE PREPARE unefa_migracion;
 
+SET @unefa_alter_laboratorio = IF(
+  EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema = 'sistema_horarios_unefa'
+         AND table_name = 'materias' AND column_name = 'requiere_laboratorio'),
+  'SELECT 1',
+  'ALTER TABLE sistema_horarios_unefa.materias ADD COLUMN requiere_laboratorio BOOLEAN NOT NULL DEFAULT FALSE'
+);
+PREPARE unefa_migracion FROM @unefa_alter_laboratorio;
+EXECUTE unefa_migracion;
+DEALLOCATE PREPARE unefa_migracion;
+
 -- Sustituciones sobre una versión publicada. La ausencia de docente reserva el bloque.
 CREATE TABLE IF NOT EXISTS configuracion_sistema (
   id TINYINT PRIMARY KEY CHECK (id = 1),
@@ -935,9 +946,6 @@ INSERT INTO sistema_horarios_unefa.tmp_espacios_sistemas_2023 (codigo, ubicacion
   ('023', '2-08', 'Aula', 'Activo'),
   ('024', '2-09', 'Aula', 'Activo'),
   ('030', '2-15', 'Aula', 'Activo'),
-  ('032', 'Química General', 'Laboratorio', 'Activo'),
-  ('033', 'Física', 'Laboratorio', 'Activo'),
-  ('034', 'Informática I', 'Laboratorio', 'Activo'),
   ('035', 'Salón de usos múltiples (antes Informática II)', 'Salón de usos múltiples', 'Activo'),
   ('048', 'Estacionamiento', 'Ambiente', 'Activo'),
   ('051', 'Estadio Eduardo «Tata» Amaya', 'Ambiente', 'Activo');
