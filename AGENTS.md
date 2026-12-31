@@ -76,12 +76,16 @@ Defensa Integral de la Nación I a VIII conserva una materia de cuatro bloques p
 - Al modificar rutas, revisa `GRUPOS` en el menú, el registro de vistas en `unefa/app.py` y los accesos desde el panel y Validación de datos. Prueba ambos roles y el tamaño mínimo de ventana de 1010 × 660.
 - Usa Tkinter y ttk con el estilo institucional existente. Respeta las preferencias locales en `.preferencias/`. Programa animaciones mediante `after`, cancela las pendientes al destruir los controles y evita bloquear el hilo gráfico. La generación corre en segundo plano.
 - Las listas `ttk.Combobox` comparten las animaciones de apertura y cierre en `unefa/vistas/interfaz.py`. En Windows se libera el foco antes del fundido de cierre. Conserva los enlaces nativos y evita registrar la animación por duplicado al cambiar de cuenta.
+- En Windows, evita que el borde animado de la lista inicie el desplazamiento automático. Al girar la rueda o cerrar la lista, cancela solo su tarea `tk::ListboxAutoScan`. Comprueba con y sin animaciones en `tests/test_desplegables.py`.
 - Abre los formularios modales con `dialogo` de `unefa/vistas/interfaz.py`. Se muestran centrados sobre la ventana que los abrió tras calcular su tamaño. En Windows respeta el área de trabajo del monitor de esa ventana.
 - Usa `avisar_seleccion` cuando una acción requiera una fila y falte la selección. En los catálogos separa las acciones por fila de las generales, como Copiar período, que funcionan sin selección.
 - Reutiliza los avisos animados de `interfaz.py`. Tras guardar correctamente usa `mostrar_guardado` sobre una ventana que siga abierta. Para advertencias usa `advertir`, para errores `informar_error` y para decisiones binarias `confirmar_accion`. Cerrar una pregunta sin confirmar cancela la acción.
 - Reutiliza `interruptor` de `unefa/vistas/interfaz.py` con los ajustes de animación de la cuenta. Si se vuelve a pulsar durante la transición, continúa desde la posición visible. En Docentes los cambios se aplican al pulsar Guardar. El interruptor global de sustituciones se aplica al instante.
 
 ## Conexión y datos locales
+
+- La copia de demostración autorizada es `base_de_datos/demo_anonimizada.sql`. Contiene la estructura, los períodos, las asignaciones, las disponibilidades y un horario de prueba. No contiene cuentas ni bitácora. Impórtala en un esquema vacío, siguiendo el README. Conserva la separación entre esta copia anonimizada y el esquema de instalación. No publiques volcados sin revisar ni reemplaces la base local para probar la importación.
+- La copia conserva disponibilidades previas al límite semanal. Antes de guardar cambios en esos registros, reduce los bloques al máximo de la dedicación. Los datos de demostración incluyen «Prueba 15 secciones» con cinco aulas y tres laboratorios. Las preferencias locales y la memoria de generación no forman parte del SQL.
 
 - El interruptor de sustituciones de **Administración → Configuración** es global y se guarda en `configuracion_sistema` en MySQL. Solo lo modifica un superadministrador activo. Comprueba el estado al desplegar Gestión docente y dentro de las transacciones de registro y resolución. Las consultas de horarios, los reportes y las reservas siguen considerando las sustituciones aprobadas aunque el módulo esté desactivado.
 

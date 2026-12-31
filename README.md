@@ -37,6 +37,24 @@ Ejecuta los comandos de esta guía desde la raíz del proyecto.
 4. Si la tabla `usuarios` está vacía, ejecuta `python app.py --crear-superadmin --pedir-clave-db`. Tras introducir la clave de MySQL, crea el usuario de la aplicación con su correo y una contraseña de al menos 12 caracteres.
 5. Ejecuta `python app.py --pedir-clave-db` e inicia sesión. Si ya configuraste `UNEFA_DB_PASSWORD`, puedes omitir `--pedir-clave-db`.
 
+## Importar la demostración con datos de prueba
+
+Para probar la planificación ya cargada, usa [demo_anonimizada.sql](base_de_datos/demo_anonimizada.sql) en un **esquema nuevo y vacío**. Este archivo incluye la estructura completa. Usa únicamente este archivo para instalar la demostración.
+
+1. En MySQL Workbench crea el esquema `unefa_demo` con `utf8mb4` y haz doble clic en él para seleccionarlo como predeterminado.
+2. Abre el archivo SQL en Workbench y ejecuta el script completo en ese esquema.
+3. Desde la raíz del proyecto, ejecuta en PowerShell los siguientes comandos. El primero selecciona la base para la sesión de PowerShell. Repite esa línea cuando abras otra terminal.
+
+```powershell
+$env:UNEFA_DB_NAME = "unefa_demo"
+python app.py --crear-superadmin --pedir-clave-db
+python app.py --pedir-clave-db
+```
+
+4. Selecciona **Ingeniería de Sistemas → Prueba 15 secciones**. En **Planificación → Horarios generados** puedes consultar el horario guardado. El período tiene cinco aulas y tres laboratorios.
+
+La copia incluye 67 docentes con identidades ficticias, 5 períodos y 89 secciones. Se omitieron las cuentas y la bitácora. Algunos registros de disponibilidad son anteriores al límite semanal y requieren ajustar los bloques al editarlos. La primera generación puede tardar más porque las referencias de búsqueda se guardan en cada equipo.
+
 ## Recordar la cuenta en Windows
 
 En la pantalla de acceso, activa el interruptor **Recordar mis credenciales en esta PC** y pulsa **Entrar**. Tras validar la cuenta, la aplicación guarda el usuario y la contraseña en el Administrador de credenciales de Windows. Se recuerda una cuenta por perfil de Windows y base de datos. Esta opción es independiente de la clave de MySQL.
