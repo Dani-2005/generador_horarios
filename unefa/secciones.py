@@ -1,6 +1,75 @@
 """Secciones regulares de jornada diurna, independientes por semestre y período."""
 
-from unefa.conexion import transaccion
+from unefa.asignacion_aulas import ASIGNADOS, exigir_espacio
+from unefa.conexion import consultar, transaccion
+
+
+def periodos_anteriores(contexto):
+    contexto.validar_planificacion()
+    return consultar(
+        """SELECT p.id_periodo, p.nombre_periodo, actual.nombre_periodo AS destino
+           FROM periodos_academicos p JOIN periodos_academicos actual ON actual.id_periodo=%s
+           WHERE p.fecha_inicio < actual.fecha_inicio AND EXISTS (
+               SELECT 1 FROM secciones s JOIN semestres n USING(id_semestre)
+               WHERE s.id_periodo=p.id_periodo AND n.id_carrera=%s)
+           ORDER BY p.fecha_inicio DESC, p.nombre_periodo""", (contexto.periodo, contexto.carrera))
+
+
+def sugerencias_aulas(contexto, origen, cursor=None):
+    """Sigue el mismo D al avanzar un semestre. Primero y segundo rotan."""
+    contexto.validar_planificacion()
+    sql = f"""WITH uso AS (
+        SELECT c.id_seccion, c.id_espacio,
+               ROW_NUMBER() OVER (PARTITION BY c.id_seccion ORDER BY COUNT(*) DESC, c.id_espacio) AS orden
+        FROM celdas_horario c JOIN espacios e USING(id_espacio)
+        WHERE c.id_horario_maestro = (
+            SELECT MAX(id_horario_maestro) FROM horarios_maestros
+            WHERE id_carrera=%s AND id_periodo=%s AND estado='Publicado')
+          AND c.terreno=0 AND TRIM(e.tipo_espacio)='Aula'
+        GROUP BY c.id_seccion, c.id_espacio
+    )
+    SELECT d.id_seccion, d.codigo_grupo AS destino, s.codigo_grupo AS origen,
+           d.id_espacio AS actual, a.nombre_ubicacion AS nombre_actual,
+           e.id_espacio AS sugerida, e.nombre_ubicacion AS nombre_aula,
+           s.id_espacio IS NULL AS inferida
+    FROM secciones d JOIN semestres n ON n.id_semestre=d.id_semestre
+    JOIN semestres m ON m.id_carrera=n.id_carrera AND m.numero_semestre=n.numero_semestre-1
+    JOIN secciones s ON s.id_semestre=m.id_semestre AND s.identificador=d.identificador
+        AND s.id_turno=d.id_turno AND s.id_periodo=%s
+    JOIN periodos_academicos p ON p.id_periodo=s.id_periodo
+    JOIN periodos_academicos q ON q.id_periodo=d.id_periodo AND p.fecha_inicio<q.fecha_inicio
+    JOIN estatus_secciones es ON es.id_estatus_seccion=s.id_estatus_seccion AND es.estatus='Activo'
+    JOIN estatus_secciones ed ON ed.id_estatus_seccion=d.id_estatus_seccion AND ed.estatus='Activo'
+    LEFT JOIN uso u ON u.id_seccion=s.id_seccion AND u.orden=1
+    JOIN espacios e ON e.id_espacio=COALESCE(s.id_espacio,u.id_espacio)
+    LEFT JOIN espacios a ON a.id_espacio=d.id_espacio
+    WHERE n.id_carrera=%s AND d.id_periodo=%s AND m.numero_semestre>=3
+      AND TRIM(e.tipo_espacio)='Aula' AND NOT (d.id_espacio <=> e.id_espacio)
+      AND e.id_espacio IN (SELECT id_espacio {ASIGNADOS})
+    ORDER BY n.numero_semestre DESC, LENGTH(d.identificador), d.identificador"""
+    clave = contexto.carrera, contexto.periodo
+    params = (contexto.carrera, origen, origen, *clave, *clave)
+    if cursor is None:
+        return consultar(sql, params)
+    cursor.execute(sql + " FOR UPDATE", params)
+    return cursor.fetchall()
+
+
+def aplicar_sugerencias(contexto, origen, elegidas):
+    if not elegidas:
+        raise ValueError("Selecciona al menos una sugerencia de aula.")
+    with transaccion() as cursor:
+        vigentes = {f["id_seccion"]: f for f in sugerencias_aulas(contexto, origen, cursor)}
+        for fila in elegidas:
+            pk = fila["id_seccion"]
+            if vigentes.get(pk) != fila:
+                raise ValueError("Las aulas o secciones cambiaron. Vuelve a consultar las sugerencias.")
+            exigir_espacio(cursor, contexto, fila["sugerida"])
+            cursor.execute("""UPDATE secciones SET id_espacio=%s
+                              WHERE id_seccion=%s AND id_periodo=%s AND id_espacio <=> %s""",
+                           (fila["sugerida"], pk, contexto.periodo, fila["actual"]))
+            if cursor.rowcount != 1:
+                raise ValueError("La sección cambió. Vuelve a consultar las sugerencias.")
 
 
 def codigos_secciones(carrera, semestre, existentes, cantidad):

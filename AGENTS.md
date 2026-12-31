@@ -13,6 +13,8 @@ La carga semanal registrada debe ser positiva. La suma de bloques disponibles po
 
 ## Mapa del proyecto
 
+La preferencia local del superadministrador `otro_horario` empieza desactivada. La búsqueda alternativa excluye la distribución de la vista previa y de todas las versiones guardadas de esa carrera y período. Distingue los horarios por sección, materia, día y bloque. Mantén las mismas reglas y conserva la propuesta anterior si la búsqueda falla.
+
 La sesión de la aplicación mantiene las vistas previas y las búsquedas en curso por carrera y período. Al destruir la pantalla de generación, cancela solo el sondeo de Tk. Antes de guardar, comprueba la firma de los datos actuales y elimina la propuesta de memoria únicamente tras guardar con éxito o cerrar sesión.
 
 La tabla MySQL `espacios_carrera_periodo` limita los espacios por carrera y período. Solo el superadministrador edita la asignación. Usa `ASIGNADOS` de `unefa/asignacion_aulas.py` para filtrar espacios activos en generación, validación, sustituciones y edición. Sin asignaciones se bloquea la generación. El patio de terreno queda fuera del catálogo. La importación inicial desde JSON se hace con `migrar_asignacion_aulas.py`. Los archivos locales `horas-{carrera}-{periodo}.json` contienen una referencia de horas y aulas, sin nombres. Usa la firma de los datos y vuelve a validar la referencia con CP-SAT antes de mostrarla. Si falla, busca desde cero. Mantén estos archivos fuera de Git.
@@ -25,16 +27,17 @@ Defensa Integral de la Nación I a VIII conserva una materia de cuatro bloques p
 | `unefa/app.py` | Inicio, navegación, selección de carrera y período, comandos de administración |
 | `unefa/conexion.py` | MySQL, transacciones, autenticación con bcrypt, usuario y contexto |
 | `unefa/credenciales.py` | Almacenamiento opcional de la cuenta en Windows |
-| `unefa/secciones.py`, `unefa/vistas/secciones.py` | Códigos, creación por lotes y asignaciones |
+| `unefa/secciones.py`, `unefa/vistas/secciones.py` | Códigos, creación por lotes, asignaciones y sugerencias de aula desde 3.º → 4.º. Revalidar las filas aceptadas en una transacción sin modificar el período anterior. |
 | `unefa/pensum_sistemas.py`, `datos/pensum/` | Importación del pensum diurno de Sistemas |
 | `unefa/vistas/menu.py`, `interfaz.py`, `dashboard.py` | Menú desplegable, componentes visuales y progreso del período |
 | `unefa/vistas/preparacion.py`, `generar_horario.py` | Diagnóstico de pendientes y generación con OR-Tools CP-SAT |
-| `unefa/horarios.py` | Versiones, validaciones, ajustes de bloques, revisión y publicación |
+| `unefa/horarios.py` | Versiones, validaciones, ajustes de sesiones completas en una transacción, revisión y publicación |
 | `unefa/sustituciones.py`, `unefa/vigencias.py` | Propuestas, aprobación y consulta de sustituciones por fecha |
 | `unefa/vistas/calendario.py` | Calendario de inicio y fin de períodos académicos. Muestra DD/MM/AAAA y conserva el formato ISO al guardar. |
-| `unefa/vistas/sustituciones.py`, `vigencia.py` | Solicitudes de sustitución y selector de fecha del visor y los reportes |
+| `unefa/vistas/sustituciones.py`, `vigencia.py` | Solicitudes de sustitución y componente de consulta por fecha |
 | `unefa/distribucion.py` | Continuidad diaria por materia, huecos de estudiantes e indicadores por propuesta |
-| `unefa/vistas/visor_horarios.py`, `reportes.py` | Consulta de horarios y exportación en PDF y CSV |
+| `unefa/vistas/visor_horarios.py`, `reportes.py` | Cuadrícula semanal compartida, listado para toda la carrera y exportación en PDF y Excel (.xlsx) con nombres por destinatario y período, sin cédulas ni identificadores internos |
+| `unefa/vistas/formato_unefa.py` | Plantilla compartida de PDF y Excel para una sección, basada en el PDF de referencia de 8.º D3. Los escudos están en `unefa/recursos/membrete_*`. Las franjas nocturnas del impreso no afectan al generador. |
 | `unefa/vistas/botones.py` | Estilos y transiciones de los botones. Usa `Primary.TButton` para acciones principales y `Danger.TButton` para eliminar. |
 | `unefa/vistas/semana.py` | Cuadrícula semanal compartida. El generador y el visor agrupan clases contiguas. Disponibilidad mantiene cada bloque seleccionable por separado. |
 | `base_de_datos/sistema_horarios_unefa.sql` | Instalación y actualización de MySQL, procedimientos y validaciones |
@@ -53,14 +56,15 @@ Defensa Integral de la Nación I a VIII conserva una materia de cuatro bloques p
 - Distingue habilitación del docente para una materia, preferencia de docente por sección, disponibilidad confirmada y carga semanal. Una preferencia no obliga al generador a elegir a ese docente. El generador debe asignar un único responsable por materia y sección, sin sumar la disponibilidad de varios candidatos.
 - La extensión ocupa un edificio de dos plantas. La columna virtual `espacios.planta` se deriva de `nombre_ubicacion` (1-XX abajo, 2-XX arriba). El código SICEU es independiente. `docentes.requiere_planta_baja` exige planta 1 en generación, ajustes y publicación. Una planta desconocida no cumple esa condición. No guardes motivos médicos.
 - Favorece reutilizar salones entre secciones en días u horas diferentes, incluso si tienen aulas base distintas. Respeta el salón obligatorio y prohíbe cruces. Excluye el patio del recuento de espacios compartidos.
-- Para clases consecutivas de la misma sección y día, prioriza conservar el salón y luego la planta. El aula base sigue siendo una preferencia. La segunda pasada del optimizador conserva docentes y horas y puede devolver el borrador inicial si agota el tiempo.
+- En la segunda pasada conserva docentes y horas. Desde 3.º prioriza el aula base semanal por semestre descendente, con 1.º y 2.º flexibles. Una sesión contigua a otra que requiere planta baja debe preferir el mismo salón o planta antes que volver al aula base de arriba. Mantén accesibilidad, laboratorios, aulas obligatorias y patio. Si faltan recursos o tiempo, se admite una solución flexible.
+- En los reportes por sección de 1.º y 2.º, el aula aparece en cada clase y los campos de aula del encabezado y la tabla inferior quedan vacíos. Desde 3.º se muestra el salón más usado y se indican las excepciones y las sesiones de materias con más de un aula. El patio de terreno no cuenta como salón.
 - Exige al menos dos materias distintas por sección en cada día lectivo y una sola secuencia continua de al menos dos bloques por materia y día. Las asignaturas de un único bloque semanal (Seminario I y II) se colocan pegadas a otra clase. El bloque de 12:15 a 13:00 es lectivo. Minimiza los huecos, con un máximo de dos bloques libres consecutivos. Prioriza la mañana y evita especialmente el sábado desde las 13:00 como preferencia flexible.
 - Solo las sesiones de terreno pueden compartir docente entre secciones distintas. Guarda terreno con id_espacio nulo y muestra Patio sin registrarlo ni reservar un salón. Cuenta una vez cada bloque simultáneo del profesor. Mantén sincronizados el motor, las sustituciones y la validación de MySQL mediante `celdas_horario.terreno` y `sp_validar_bloque_semanal`.
 - El salón obligatorio opcional se guarda en `materia_seccion.id_aula_obligatoria`. Respétalo al generar, ajustar, copiar y publicar. Si se fija, rige para los bloques de esa asignación que utilizan salón y debe ser compatible con la accesibilidad y las prácticas.
 - Cuando haya clases antes de las 12:15 y desde las 13:45 para la misma sección y día, exige al menos un bloque libre de 12:15 a 13:00 o de 13:00 a 13:45. Descuenta un único bloque de almuerzo de los huecos y mantén el límite de pausa total de 90 minutos.
-- Genera un único horario temporal para todas las secciones. Guarda solo al pulsar **Guardar como borrador**. Distingue los huecos de estudiantes de las horas muertas docentes del histórico.
+- Genera un único horario temporal para todas las secciones. Guarda solo al pulsar **Guardar horarios**. Distingue los huecos de estudiantes de las horas muertas docentes del histórico.
 - Respeta los cruces de sección, docente y aula, las horas de laboratorio, la disponibilidad y la accesibilidad y los horarios de otras carreras. El diagnóstico comprueba los datos de partida. El motor determina si existe un horario compatible.
-- El flujo es **Borrador → Revisado → Publicado**. Los ajustes y la selección de horas presenciales se hacen en borrador. Los bloques «Solo SICEU» siguen reservando aula y carga docente. Los reportes publicados permiten filtrar por sección, docente y aula o exportar toda la carrera.
+- El flujo visible es **Guardado → Revisado → Publicado**. MySQL conserva el estado interno `Borrador` para las versiones editables. Los ajustes se hacen en borrador. El visor muestra el horario completo. Reportes usa el horario completo vigente, sin selectores de fecha o modalidad. Los bloques «Solo SICEU» siguen reservando aula y carga docente. Los reportes publicados permiten filtrar por sección, docente y aula o exportar toda la carrera.
 - En **Gestión docente → Sustituciones docentes** ambas cuentas gestionan solicitudes en su carrera y período sobre la última publicación. Conserva intactas las celdas originales. Guarda los cambios por bloque y aplica únicamente los aprobados, con fechas inclusivas. Las vacantes conservan aula y sección. Usa motivos administrativos sin información clínica.
 - Valida de nuevo el origen y los recursos al registrar y al aprobar bajo el bloqueo del período. Comprueba cada tramo de vigencia y la reincorporación. Solo el nivel 3 permite mover otras materias de las mismas secciones con confirmación. Para las demás carreras reserva la unión de los cruces y considera la carga semanal máxima simultánea.
 

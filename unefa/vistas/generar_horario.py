@@ -18,7 +18,7 @@ from unefa.conexion import cerrar_lectura, consultar
 from unefa.distribucion import exigir_reparto
 from unefa.distribucion import es_tarde, exigir_continuidad, exigir_jornadas, indicadores, penalizar_jornada, solo_entre_semana
 from unefa.distribucion import TERRENO, consolidar_terreno, es_defensa, exigir_defensa, reservar_recursos, rotular_defensa
-from unefa.horarios import guardar_version, se_solapan
+from unefa.horarios import guardar_version, se_solapan, versiones
 from unefa.vigencias import carga_externa, externos
 from unefa.vistas.interfaz import advertir, mostrar_guardado
 from unefa.vistas.interfaz import dialogo, informar_error, titulo
@@ -35,7 +35,24 @@ def firma(datos):
     return sha256(texto.encode()).hexdigest()
 
 
-def generar(contexto, datos):
+def distribucion(filas):
+    return {(f["id_seccion"], f["id_materia"], f["id_dia"], f["id_bloque"]): f["id_espacio"]
+            for f in filas}
+
+
+def anteriores(contexto, previa):
+    guardadas = defaultdict(list)
+    for fila in consultar(
+        """SELECT c.id_horario_maestro, c.id_seccion, c.id_materia, c.id_dia, c.id_bloque, c.id_espacio
+           FROM celdas_horario c JOIN horarios_maestros h USING(id_horario_maestro)
+           WHERE h.id_carrera=%s AND h.id_periodo=%s ORDER BY c.id_horario_maestro DESC""",
+        (contexto.carrera, contexto.periodo),
+    ):
+        guardadas[fila["id_horario_maestro"]].append(fila)
+    return ([distribucion(previa)] if previa else []) + [distribucion(fs) for fs in guardadas.values()]
+
+
+def generar(contexto, datos, *, evitar=()):
     ruta = PREFERENCIAS / f"horas-{contexto.carrera}-{contexto.periodo}.json"
     clave = firma(datos)
     horas = {}
@@ -45,7 +62,7 @@ def generar(contexto, datos):
             horas = {(s, m, d, b): aula for s, m, d, b, aula in guardado["horas"]}
     except (OSError, ValueError, KeyError, TypeError):
         pass
-    filas, metricas = optimizar(*datos, referencia=horas)
+    filas, metricas = optimizar(*datos, referencia=evitar[0] if evitar else horas, evitar=evitar)
     nuevas = [[f["id_seccion"], f["id_materia"], f["id_dia"], f["id_bloque"], f["id_espacio"]]
               for f in filas]
     try:
@@ -116,26 +133,50 @@ def cargar_datos(contexto):
     return plan, docentes, aulas, franjas, disponibles, externos(contexto)
 
 
-def mejorar_continuidad(modelo, solver, estado, decisiones, plantas, penalizaciones, inicio):
+def mejorar_continuidad(modelo, solver, estado, decisiones, plantas, penalizaciones, inicio, recursos):
     """Conserva docentes y horas. Optimiza los espacios de las clases ya programadas."""
     grupos = defaultdict(list)
+    semana = defaultdict(lambda: defaultdict(list))
+    semestres = {}
+    bases = {}
+    prioridad = {}
     for materia, f, clase, docentes, aulas in decisiones:
         if solver.Value(clase):
-            grupos[materia["id_seccion"], f["id_dia"]].append((f, docentes, aulas))
+            seccion = materia["id_seccion"]
+            # Fijar el docente fija también la clase. El total semanal impide crear otras.
+            docente, elegido = next((pk, var) for pk, var in docentes.items() if solver.Value(var))
+            modelo.Add(elegido == 1)
+            en_aula = any(solver.Value(var) for var in aulas.values())
+            baja = recursos[docente].get("requiere_planta_baja", False)
+            grupos[seccion, f["id_dia"]].append((f, baja, aulas if en_aula else {}, materia))
+            semestres[seccion] = materia.get("numero_semestre", 1)
+            bases[seccion] = materia.get("id_espacio")
 
     costos = []
-    for bloques in grupos.values():
+    for (seccion, _), bloques in grupos.items():
         bloques.sort(key=lambda b: b[0]["hora_inicio"])
+        base = bases[seccion]
+        # Flexibilizar la sesión contigua completa, no solo su primer bloque.
+        # Una pausa o el patio interrumpen la continuidad entre salones.
+        flexibles = set()
+        if plantas.get(base) != 1:
+            for (a, baja_a, salas_a, ma), (b, baja_b, salas_b, mb) in zip(bloques, bloques[1:]):
+                if salas_a and salas_b and a["hora_fin"] == b["hora_inicio"] and (baja_a or baja_b):
+                    flexibles.update((ma["id_materia"], mb["id_materia"]))
         anterior = None
-        for f, docentes, aulas in bloques:
-            # Fijar el docente fija también la clase. El total semanal impide crear otras.
-            elegido = next(var for var in docentes.values() if solver.Value(var))
-            modelo.Add(elegido == 1)
-            if not any(solver.Value(var) for var in aulas.values()):
+        for f, baja, aulas, materia in bloques:
+            if not aulas:
                 anterior = None
                 continue
-            for var in aulas.values():
+            priorizar = semestres[seccion] >= 3 and materia["id_materia"] not in flexibles
+            if priorizar and base in aulas and not materia["horas_laboratorio"]:
+                clave = base, f["id_dia"], f["id_bloque"]
+                if clave not in prioridad or semestres[seccion] > prioridad[clave][0]:
+                    prioridad[clave] = semestres[seccion], aulas[base]
+            for pk, var in aulas.items():
                 modelo.AddHint(var, solver.Value(var))
+                if priorizar:
+                    semana[seccion][pk].append(var)
             aula = sum(pk * var for pk, var in aulas.items())
             # Una ubicación desconocida no da por hecho que se comparte planta.
             planta = sum((plantas[pk] or pk + 2) * var for pk, var in aulas.items())
@@ -144,23 +185,54 @@ def mejorar_continuidad(modelo, solver, estado, decisiones, plantas, penalizacio
                 traslado = modelo.NewBoolVar("cambio_planta")
                 modelo.Add(aula == anterior[1]).OnlyEnforceIf(cambio.Not())
                 modelo.Add(planta == anterior[2]).OnlyEnforceIf(traslado.Not())
-                costos.extend((16 * cambio, 20 * traslado))
-            anterior = f["hora_fin"], aula, planta
+                peso_movilidad = 2 if baja or anterior[3] else 1
+                costos.extend((16 * peso_movilidad * cambio, 20 * peso_movilidad * traslado))
+            anterior = f["hora_fin"], aula, planta, baja
+
+    # Priorizar el aula base asignada. Si falta, concentrar la semana en un salón.
+    # Los requisitos de laboratorio y accesibilidad siguen siendo obligatorios.
+    for seccion, salas in semana.items():
+        peso = 24 * (semestres[seccion] - 2)
+        if bases[seccion] in salas:
+            costos.extend(peso * var for pk, variables in salas.items()
+                          if pk != bases[seccion] for var in variables)
+            continue
+        cantidades = [sum(variables) for variables in salas.values()]
+        principal = modelo.NewIntVar(0, max(map(len, salas.values())), "bloques_aula_principal")
+        modelo.AddMaxEquality(principal, cantidades)
+        costos.append(peso * (sum(cantidades) - principal))
 
     restante = 30 - (monotonic() - inicio)
     if not costos or restante <= 0:
         return solver, estado
     modelo.Minimize(sum(penalizaciones) + sum(costos))
     ajuste = cp_model.CpSolver()
-    ajuste.parameters.max_time_in_seconds = min(4, restante)
     ajuste.parameters.num_search_workers = 4
+    # Reservar cada aula por bloque para el semestre más avanzado que la solicita.
+    # Si hay conflictos, liberar primero las reservas de los semestres inferiores.
+    if prioridad and restante >= 2:
+        niveles = sorted({sem for sem, _ in prioridad.values()})
+        for minimo in niveles:
+            prueba = modelo.clone()
+            for semestre, var in prioridad.values():
+                if semestre >= minimo:
+                    prueba.Add(var == 1)
+            ajuste.parameters.max_time_in_seconds = min(4, 30 - (monotonic() - inicio))
+            if ajuste.parameters.max_time_in_seconds <= 0:
+                return solver, estado
+            resultado = ajuste.Solve(prueba)
+            if resultado in (cp_model.FEASIBLE, cp_model.OPTIMAL):
+                return ajuste, cp_model.FEASIBLE
+            if resultado != cp_model.INFEASIBLE:
+                break
+    ajuste.parameters.max_time_in_seconds = max(0.1, min(4, 30 - (monotonic() - inicio)))
     resultado = ajuste.Solve(modelo)
     if resultado not in (cp_model.FEASIBLE, cp_model.OPTIMAL):
         return solver, estado
     return ajuste, cp_model.OPTIMAL if estado == resultado == cp_model.OPTIMAL else cp_model.FEASIBLE
 
 
-def optimizar(plan, docentes, aulas, franjas, disponibles, ocupadas, *, referencia=None):
+def optimizar(plan, docentes, aulas, franjas, disponibles, ocupadas, *, referencia=None, evitar=()):
     inicio = monotonic()
     modelo = cp_model.CpModel()
     vars_conflictos = defaultdict(list)
@@ -360,6 +432,16 @@ def optimizar(plan, docentes, aulas, franjas, disponibles, ocupadas, *, referenc
         peso = 6 if recursos[docente]["dedicacion"] == "Tiempo variable" else 2
         penalizaciones.append(peso * presente)
 
+    if evitar:
+        # El número de bloques semanales está fijado. Cambiar solo el aula o el docente no basta.
+        clases = {(m["id_seccion"], m["id_materia"], f["id_dia"], f["id_bloque"]): var
+                  for m, f, var, _, _ in decisiones}
+        total = sum(m["horas_semanales"] for m in plan)
+        # Favorece mover varios bloques sin exigir un porcentaje mínimo de cambios.
+        penalizaciones.extend(25 * clases[k] for k in evitar[0] if k in clases)
+        for anterior in {frozenset(horario) for horario in evitar}:
+            if len(anterior) == total and anterior <= clases.keys():
+                modelo.Add(sum(clases[k] for k in anterior) < total)
     modelo.Minimize(sum(penalizaciones))
     solver = cp_model.CpSolver()
     # La búsqueda normal reserva parte de los 30 segundos para ajustar aulas.
@@ -369,7 +451,11 @@ def optimizar(plan, docentes, aulas, franjas, disponibles, ocupadas, *, referenc
     if referencia:
         # La copia permite descartar una distribución obsoleta sin restringir la búsqueda normal.
         prueba = modelo.clone()
+        # Para una alternativa prueba primero a reorganizar parte de las secciones.
+        libres = set(sorted(secciones)[::2]) if evitar else set()
         for materia, f, clase, _, opciones in decisiones:
+            if materia["id_seccion"] in libres:
+                continue
             clave = (materia["id_seccion"], materia["id_materia"], f["id_dia"], f["id_bloque"])
             prueba.Add(clase == int(clave in referencia))
             if clave in referencia:
@@ -393,13 +479,15 @@ def optimizar(plan, docentes, aulas, franjas, disponibles, ocupadas, *, referenc
         estado = solver.Solve(modelo)
     if estado not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
         if estado == cp_model.INFEASIBLE:
+            if evitar:
+                raise ValueError("No hay otra distribución de días y horas que cumpla las reglas actuales.")
             raise ValueError("No hay una solución compatible. Revisa la distribución de horas, la disponibilidad, las aulas y la carga docente. "
                              "Cada día de clase requiere dos materias, sesiones de al menos dos bloques "
                              "(salvo materias de un bloque semanal) y pausas de máximo dos bloques. "
                              "En jornadas completas debe quedar libre 12:15–13:00 o 13:00–13:45 para almorzar.")
         raise ValueError("El motor no encontró una solución dentro del tiempo disponible.")
 
-    solver, estado = mejorar_continuidad(modelo, solver, estado, decisiones, plantas, penalizaciones, inicio)
+    solver, estado = mejorar_continuidad(modelo, solver, estado, decisiones, plantas, penalizaciones, inicio, recursos)
     filas = []
     usados_por_docente = defaultdict(set)
     huecos = 0
@@ -448,10 +536,11 @@ class EstadoGeneracion:
     cola: Queue | None = None
 
 
-def buscar_horario(contexto, cola):
+def buscar_horario(contexto, cola, otro=False, previa=None):
     try:
         datos = cargar_datos(contexto)
-        filas, metricas = generar(contexto, datos)
+        evitar = anteriores(contexto, previa) if otro else ()
+        filas, metricas = generar(contexto, datos, evitar=evitar)
         propuesta = (filas, metricas, indicadores(filas, datos[3]), vista_previa(filas, datos))
         cola.put(("horario", (firma(datos), propuesta)))
     except Exception as error:
@@ -460,8 +549,8 @@ def buscar_horario(contexto, cola):
         cerrar_lectura()
 
 
-def vista_generar_horario(padre, contexto, navegar, propuestas):
-    titulo(padre, "Generar horarios", "Genera el horario de todas las secciones y revísalo antes de guardar el borrador.")
+def vista_generar_horario(padre, contexto, navegar, propuestas, ajustes=None):
+    titulo(padre, "Generar horarios", "Genera los horarios de todas las secciones y revísalos antes de guardarlos.")
     if contexto.carrera is None or contexto.periodo is None:
         ttk.Label(padre, text="Selecciona la carrera y el período académico.").pack(anchor="w")
         return
@@ -469,8 +558,8 @@ def vista_generar_horario(padre, contexto, navegar, propuestas):
     filas, espacios = diagnostico(contexto)
     pendientes = sum(f["destino"] is not None for f in filas)
     if not filas or pendientes:
-        mensaje = (f"Hay {pendientes} filas pendientes de validación. Resuélvelas para generar un borrador."
-                   if filas else "Crea al menos una sección activa para generar un borrador.")
+        mensaje = (f"Hay {pendientes} filas pendientes de validación. Resuélvelas para generar los horarios."
+                   if filas else "Crea al menos una sección activa para generar los horarios.")
         ttk.Label(padre, text=mensaje, wraplength=620).pack(anchor="w", pady=(0, 12))
         destino = "Validación de datos" if filas else "Secciones"
         ttk.Button(padre, text=f"Ir a {destino}", style="Primary.TButton",
@@ -502,7 +591,7 @@ def vista_generar_horario(padre, contexto, navegar, propuestas):
     resumen.pack(side="left", padx=10)
     pie = ttk.Frame(padre)
     pie.pack(side="bottom", fill="x", pady=(8, 0))
-    ttk.Label(pie, text="Nombre del borrador").pack(side="left", padx=(0, 8))
+    ttk.Label(pie, text="Nombre del horario").pack(side="left", padx=(0, 8))
     texto_nombre = StringVar(pie, value=memoria.nombre)
     nombre = ttk.Entry(pie, width=25, textvariable=texto_nombre)
     nombre.pack(side="left", fill="x", expand=True)
@@ -565,7 +654,7 @@ def vista_generar_horario(padre, contexto, navegar, propuestas):
         propuestas.pop(clave, None)
         origen = padre.winfo_toplevel()
         navegar("Horarios generados")
-        mostrar_guardado(origen, titulo="Borrador guardado")
+        mostrar_guardado(origen, titulo="Horarios guardados")
 
     def recibir():
         nonlocal pendiente, propuesta
@@ -573,12 +662,14 @@ def vista_generar_horario(padre, contexto, navegar, propuestas):
         try:
             tipo, dato = memoria.cola.get_nowait()
         except Empty:
-            pendiente = padre.after(100, recibir)
+            progreso.step(2)
+            pendiente = padre.after(30, recibir)
             return
         memoria.cola = None
-        progreso.stop()
         progreso.pack_forget()
         boton.state(["!disabled"])
+        if alternativo is not None:
+            alternativo.state(["!disabled"])
         if tipo == "error":
             if propuesta:
                 presentar()
@@ -590,6 +681,8 @@ def vista_generar_horario(padre, contexto, navegar, propuestas):
         presentar()
 
     def presentar():
+        if alternativo is not None and not alternativo.winfo_manager():
+            alternativo.pack(side="left", padx=(0, 10))
         huecos, manana, tarde, cambios = propuesta[2]
         grupos_por_aula = defaultdict(set)
         for fila in propuesta[0]:
@@ -606,9 +699,11 @@ def vista_generar_horario(padre, contexto, navegar, propuestas):
         mostrar()
         aceptar.state(["!disabled"])
 
-    def iniciar():
+    def iniciar(otro=False):
         nonlocal pendiente
         boton.state(["disabled"])
+        if alternativo is not None:
+            alternativo.state(["disabled"])
         aceptar.state(["disabled"])
         ampliar_vista.state(["disabled"])
         seccion.configure(values=())
@@ -617,17 +712,22 @@ def vista_generar_horario(padre, contexto, navegar, propuestas):
         vista.mostrar([])
         estado.configure(text="Generando horario… Puedes cambiar de pestaña y volver más tarde.")
         progreso.pack(side="left", padx=12)
-        progreso.start(15)
         if memoria.cola is None:
             memoria.cola = Queue()
-            Thread(target=buscar_horario, args=(contexto, memoria.cola), daemon=True).start()
+            previa = propuesta[0] if otro and propuesta else None
+            Thread(target=buscar_horario, args=(contexto, memoria.cola, otro, previa), daemon=True).start()
         pendiente = padre.after(100, recibir)
 
     seccion.bind("<<ComboboxSelected>>", mostrar)
     boton = ttk.Button(barra, text="Generar horario", style="Primary.TButton", command=iniciar)
     boton.pack(side="left", padx=10)
+    alternativo = None
+    if contexto.usuario.administrador and ajustes and ajustes.get("otro_horario"):
+        alternativo = ttk.Button(barra, text="Generar otro horario", command=lambda: iniciar(True))
+        if propuesta or versiones(contexto):
+            alternativo.pack(side="left", padx=(0, 10))
     progreso = ttk.Progressbar(barra, mode="indeterminate", length=140)
-    aceptar = ttk.Button(pie, text="Guardar como borrador", style="Primary.TButton", command=guardar)
+    aceptar = ttk.Button(pie, text="Guardar horarios", style="Primary.TButton", command=guardar)
     aceptar.pack(side="right", padx=(10, 0))
     aceptar.state(["disabled"])
     if memoria.cola is not None:

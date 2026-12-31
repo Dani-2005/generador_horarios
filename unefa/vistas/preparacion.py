@@ -121,7 +121,7 @@ def diagnostico(contexto):
 
 
 def vista_preparacion(padre, contexto, navegar, probar):
-    titulo(padre, "Validación de datos", "Revisa cada sección antes de generar el borrador.")
+    titulo(padre, "Validación de datos", "Revisa cada sección antes de generar los horarios.")
     def abrir_prueba():
         if confirmar_accion("Datos de prueba", f"¿Abrir {PERIODO}? Si es la primera vez, se crearán "
                                "dos secciones de 8.º y ocho docentes ficticios en tu base de datos.", parent=padre):

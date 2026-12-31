@@ -4,7 +4,7 @@ import tkinter as tk
 from tkinter import ttk
 
 from unefa.conexion import consultar
-from unefa.horarios import versiones
+from unefa.horarios import estado_visible, versiones
 from unefa.vistas.interfaz import (AZUL_CLARO, AZUL_REY, BLANCO, BORDE, DORADO, FUENTE, SECUNDARIO,
                       TEXTO, fondo_institucional, icono)
 from unefa.vistas.planificacion import verificar_migracion
@@ -153,7 +153,7 @@ def vista_dashboard(padre, contexto, navegar):
         fila = tk.Frame(actividad, bg=BLANCO, padx=16, pady=3)
         fila.pack(fill="x")
         fondo, color = ESTADOS[version["estado"]]
-        tk.Label(fila, text=version["estado"], bg=fondo, fg=color, font=(FUENTE, 9, "bold"),
+        tk.Label(fila, text=estado_visible(version["estado"]), bg=fondo, fg=color, font=(FUENTE, 9, "bold"),
                  padx=8, pady=2).pack(side="right")
         tk.Label(fila, text=f"#{version['id_horario_maestro']}  {version['descripcion_version']}",
                  bg=BLANCO, fg=TEXTO, font=(FUENTE, 10), anchor="w").pack(side="left", fill="x", expand=True)

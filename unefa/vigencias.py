@@ -70,6 +70,8 @@ def bloques(contexto, fecha, version=None, cursor=None, externas=False):
                m.nombre_asignatura,m.horas_semanales,m.horas_laboratorio,
                COALESCE(d.cedula,'') AS cedula,IF(c.id_docente IS NULL,'Pendiente de docente',
                CONCAT_WS(' ',d.primer_nombre,d.primer_apellido)) AS docente,
+               CONCAT_WS(' ',d.primer_nombre,NULLIF(d.segundo_nombre,''),d.primer_apellido,
+                         NULLIF(d.segundo_apellido,'')) AS docente_completo,
                IF(c.terreno,'Patio',e.codigo_aula) AS codigo_aula,
                IF(c.terreno,'Patio',e.nombre_ubicacion) AS nombre_ubicacion,
                e.planta,COALESCE(e.tipo_espacio,'') AS tipo_espacio,ds.nombre_dia,

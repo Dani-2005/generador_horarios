@@ -23,6 +23,19 @@ class MovilidadTest(unittest.TestCase):
     def test_redes_se_queda_en_el_salon_de_gerencia(self):
         self.assertEqual(self.generar(), {1: 1, 2: 1})
 
+    def test_aula_base_cede_para_toda_la_sesion_contigua_pero_no_tras_una_pausa(self):
+        for materia in self.plan:
+            materia["horas_semanales"] = 2
+        for docente in self.docentes:
+            docente["horas_maximas"] = 2
+        bloques = [dict(id_dia=1, id_bloque=i, id_turno=1, numero_bloque=i,
+                        hora_inicio=45*i, hora_fin=45*i+45) for i in range(1, 6)]
+        for inicio, aula in ((3, 1), (4, 2)):
+            disponibles = [dict(id_docente=d, id_dia=1, id_bloque=i)
+                           for d, primero in ((1, 1), (2, inicio)) for i in (primero, primero+1)]
+            filas, _ = optimizar(self.plan, self.docentes, self.aulas, bloques, disponibles, [])
+            self.assertEqual([f["id_espacio"] for f in filas if f["id_materia"] == 2], [aula, aula])
+
     def test_cambio_forzado_prefiere_misma_planta(self):
         self.aulas.append(dict(id_espacio=3, tipo_espacio="Aula", planta=1))
         ocupadas = [dict(self.bloques[b-1], id_espacio=i, id_docente=9)

@@ -8,7 +8,6 @@ from mysql.connector import Error
 from unefa import sustituciones
 from unefa.vistas.interfaz import mostrar_guardado
 from unefa.vistas.interfaz import BLANCO, informar_error, interruptor, titulo
-from unefa.vistas.visor_horarios import VISTAS
 
 
 def ruta(usuario):
@@ -16,7 +15,7 @@ def ruta(usuario):
 
 
 def preferencias(usuario):
-    valores = {"animaciones": True, "presencial": True}
+    valores = {"animaciones": True, "otro_horario": False}
     try:
         guardado = json.loads(ruta(usuario).read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -58,17 +57,16 @@ def vista_configuracion(padre, contexto, ajustes):
     configuracion_global(padre, contexto.usuario, ajustes)
     tarjeta = ttk.Frame(padre, style="Card.TFrame", padding=(20, 14))
     tarjeta.pack(fill="x")
-    ttk.Label(tarjeta, text="Interfaz y reportes en este equipo", style="CardTitle.TLabel").pack(anchor="w")
+    ttk.Label(tarjeta, text="Interfaz en este equipo", style="CardTitle.TLabel").pack(anchor="w")
     animar = BooleanVar(value=ajustes["animaciones"])
     ttk.Checkbutton(tarjeta, text="Animar botones, menú, listas, interruptores y cambios de pantalla", variable=animar,
-                    style="Login.TCheckbutton").pack(anchor="w", pady=14)
-    ttk.Label(tarjeta, text="Vista inicial de los reportes", style="Card.TLabel").pack(anchor="w")
-    modo = ttk.Combobox(tarjeta, values=VISTAS, state="readonly", width=33)
-    modo.current(int(ajustes["presencial"]))
-    modo.pack(anchor="w", pady=(6, 18))
+                    style="Login.TCheckbutton").pack(anchor="w", pady=8)
+    otro = BooleanVar(master=padre, value=ajustes.get("otro_horario", False))
+    interruptor(tarjeta, otro, textos="Mostrar «Generar otro horario»", fondo=BLANCO,
+                ajustes=ajustes).pack(anchor="w", pady=(0, 8))
 
     def guardar():
-        nuevos = {"animaciones": animar.get(), "presencial": modo.current() == 1}
+        nuevos = {"animaciones": animar.get(), "otro_horario": otro.get()}
         archivo = ruta(contexto.usuario)
         try:
             archivo.parent.mkdir(exist_ok=True)

@@ -7,11 +7,18 @@ from unefa.distribucion import rotular_defensa, verificar_continuidad, verificar
 from unefa.vistas.planificacion import seccion_del_periodo
 
 
+def estado_visible(estado):
+    """Conserva el estado interno de las versiones editables en MySQL."""
+    return "Guardado" if estado == "Borrador" else estado
+
+
 def versiones(contexto, publicadas=False):
-    filtro = "AND estado = 'Publicado'" if publicadas else ""
+    filtro = "AND h.estado = 'Publicado'" if publicadas else ""
     return consultar(
-        f"""SELECT id_horario_maestro, descripcion_version, estado
-            FROM horarios_maestros WHERE id_carrera = %s AND id_periodo = %s {filtro}
+        f"""SELECT h.id_horario_maestro, h.descripcion_version, h.estado, c.nombre_carrera, p.nombre_periodo
+            FROM horarios_maestros h JOIN carreras c USING(id_carrera)
+            JOIN periodos_academicos p USING(id_periodo)
+            WHERE h.id_carrera = %s AND h.id_periodo = %s {filtro}
             ORDER BY id_horario_maestro DESC""", (contexto.carrera, contexto.periodo),
     )
 
@@ -34,7 +41,7 @@ def guardar_presencialidad(contexto, version, cambios):
                           WHERE id_horario_maestro=%s AND id_carrera=%s AND id_periodo=%s
                             AND estado='Borrador' FOR UPDATE""", (version, contexto.carrera, contexto.periodo))
         if not cursor.fetchone():
-            raise ValueError("Selecciona un borrador de tu carrera y período.")
+            raise ValueError("Selecciona un horario guardado de tu carrera y período.")
         cursor.execute("SELECT id_celda FROM celdas_horario WHERE id_horario_maestro=%s FOR UPDATE", (version,))
         ids = {fila["id_celda"] for fila in cursor.fetchall()}
         if not ids.issuperset(cambios):
@@ -228,45 +235,95 @@ def avanzar_estado(contexto, version):
         return siguiente
 
 
-def mover_bloque(contexto, version, celda, dia, bloque, espacio):
-    """Reubica una clase en su turno conservando materia, sección y docente."""
+FRANJAS_AJUSTE = """SELECT id_bloque, b.hora_inicio, b.hora_fin FROM bloques_horas b
+                     JOIN turnos_academicos USING(id_turno)
+                     WHERE nombre_turno IN ('Diurno','Vespertino') ORDER BY b.hora_inicio"""
+
+
+def sesiones_ajustables(filas):
+    """La sesión incluye también los bloques ocultos por el filtro de aula o presencialidad."""
+    grupos = {}
+    for f in filas:
+        if not f.get("terreno"):
+            clave = f["id_seccion"], f["id_materia"], f["id_dia"]
+            grupos.setdefault(clave, []).append(f)
+    return [sorted(grupo, key=lambda f: f["hora_inicio"]) for grupo in grupos.values()]
+
+
+def tramos_destino(franjas, cantidad):
+    for i in range(len(franjas) - cantidad + 1):
+        tramo = franjas[i:i + cantidad]
+        if all(a["hora_fin"] == b["hora_inicio"] for a, b in zip(tramo, tramo[1:])):
+            yield tramo
+
+
+def preparar_ajuste(filas, sesion, tramo, dia, espacio):
+    ids = {f["id_celda"] for f in sesion}
+    otras = [f for f in filas if f["id_celda"] not in ids and f["id_dia"] == dia]
+    nueva = []
+    for origen, destino in zip(sesion, tramo, strict=True):
+        f = dict(origen, **destino, id_dia=dia)
+        if espacio is not None:
+            f["id_espacio"] = espacio
+        for otra in otras:
+            if not se_solapan(f["hora_inicio"], f["hora_fin"], otra["hora_inicio"], otra["hora_fin"]):
+                continue
+            for campo, recurso in (("id_seccion", "La sección"), ("id_docente", "El docente"),
+                                   ("id_espacio", "El aula")):
+                if f[campo] == otra[campo]:
+                    raise ValueError(f"{recurso} ya tiene clase en ese horario. Elige otro destino.")
+        nueva.append(f)
+    # Al desplazar hacia adelante, libera primero el último bloque para evitar
+    # colisiones temporales con las claves únicas de la propia sesión en MySQL.
+    if dia == sesion[0]["id_dia"] and tramo[0]["hora_inicio"] > sesion[0]["hora_inicio"]:
+        nueva.reverse()
+    return nueva
+
+
+def mover_bloque(contexto, version, celda, dia, bloque, espacio, *, origen=None):
+    """Mueve la sesión completa, conservando los identificadores de cada bloque."""
     contexto.validar_planificacion()
+    if dia is None or bloque is None:
+        raise ValueError("Selecciona el día y el horario de destino.")
     with transaccion() as cursor:
         _bloquear_periodo(cursor, contexto)
-        cursor.execute("""SELECT c.*, e.tipo_espacio FROM celdas_horario c
-                          JOIN horarios_maestros h USING (id_horario_maestro)
-                          LEFT JOIN espacios e USING (id_espacio)
-                          WHERE c.id_celda=%s AND h.id_horario_maestro=%s AND h.id_carrera=%s
-                          AND h.id_periodo=%s AND h.estado='Borrador' FOR UPDATE""",
-                       (celda,version,contexto.carrera,contexto.periodo))
-        actual = cursor.fetchone()
-        if not actual:
-            raise ValueError("Solo puedes ajustar bloques de un borrador de tu carrera y período.")
-        if actual["terreno"]:
-            raise ValueError("Terreno se realiza en el patio y no requiere ajuste de salón.")
-        verificar_accesibilidad(cursor, [{"id_docente": actual["id_docente"], "id_espacio": espacio}])
-        cursor.execute("""SELECT b.hora_inicio,b.hora_fin,e.tipo_espacio FROM bloques_horas b
-                          JOIN turnos_academicos t USING (id_turno)
-                          CROSS JOIN espacios e JOIN estatus_espacios ee USING (id_estatus_espacio)
-                          WHERE b.id_bloque=%s AND t.nombre_turno IN ('Diurno','Vespertino')
-                            AND e.id_espacio=%s AND ee.estatus='Activo'
-                            AND e.tipo_espacio NOT IN ('Ambiente','Referencia SICEU')""",
-                       (bloque,espacio))
-        nuevo = cursor.fetchone()
-        if not nuevo or ("laboratorio" in actual["tipo_espacio"].lower() and "laboratorio" not in nuevo["tipo_espacio"].lower()):
-            raise ValueError("Selecciona un bloque de mañana o tarde y un espacio compatible con la clase.")
-        cursor.execute("""SELECT 1 FROM celdas_horario c JOIN bloques_horas b USING (id_bloque)
-                          WHERE id_horario_maestro=%s AND id_celda<>%s AND id_dia=%s
-                            AND (id_seccion=%s OR ((id_docente=%s OR id_espacio=%s) AND NOT (c.terreno AND %s)))
-                            AND b.hora_inicio<%s AND b.hora_fin>%s LIMIT 1""",
-                       (version,celda,dia,actual["id_seccion"],actual["id_docente"],espacio,actual["terreno"],
-                        nuevo["hora_fin"],nuevo["hora_inicio"]))
-        if cursor.fetchone():
-            raise ValueError("Ese bloque ya está ocupado por la sección, el docente o el aula.")
-        cursor.execute("""UPDATE celdas_horario SET id_dia=%s,id_bloque=%s,id_espacio=%s WHERE id_celda=%s""",
-                       (dia,bloque,espacio,celda))
-        cursor.execute("""SELECT c.*,b.hora_inicio,b.hora_fin,m.nombre_asignatura
-                          FROM celdas_horario c JOIN bloques_horas b USING(id_bloque)
-                          JOIN materias m USING(id_materia)
-                          WHERE c.id_horario_maestro=%s""", (version,))
-        _verificar_otros_horarios(cursor, contexto, cursor.fetchall())
+        cursor.execute("""SELECT c.*, b.hora_inicio, b.hora_fin, m.nombre_asignatura,
+                                 m.horas_laboratorio, ms.reparto_bloques
+                          FROM celdas_horario c JOIN horarios_maestros h USING(id_horario_maestro)
+                          JOIN bloques_horas b USING(id_bloque) JOIN materias m USING(id_materia)
+                          LEFT JOIN materia_seccion ms ON ms.id_materia=c.id_materia AND ms.id_seccion=c.id_seccion
+                          WHERE h.id_horario_maestro=%s AND h.id_carrera=%s AND h.id_periodo=%s
+                          AND h.estado='Borrador' FOR UPDATE""", (version, contexto.carrera, contexto.periodo))
+        filas = cursor.fetchall()
+        sesion = next((grupo for grupo in sesiones_ajustables(filas)
+                       if any(f["id_celda"] == celda for f in grupo)), None)
+        if not sesion:
+            raise ValueError("Selecciona una clase editable de un horario guardado. Terreno se mantiene en el patio.")
+        if origen is not None and firma_sesion(sesion) != origen:
+            raise ValueError("La clase cambió. Vuelve a abrir el horario antes de ajustarla.")
+        cursor.execute(FRANJAS_AJUSTE)
+        tramo = next((t for t in tramos_destino(cursor.fetchall(), len(sesion))
+                      if t[0]["id_bloque"] == bloque), None)
+        if not tramo:
+            raise ValueError(f"Selecciona un horario con {len(sesion)} bloques consecutivos.")
+        cambios = preparar_ajuste(filas, sesion, tramo, dia, espacio)
+        verificar_accesibilidad(cursor, cambios)
+        por_id = {f["id_celda"]: f for f in cambios}
+        resultado = [por_id.get(f["id_celda"], f) for f in filas]
+        materia = [f for f in resultado if f["id_seccion"] == sesion[0]["id_seccion"]
+                   and f["id_materia"] == sesion[0]["id_materia"]]
+        if sesion[0]["reparto_bloques"] and sum(f["id_dia"] == dia for f in materia) > len(sesion):
+            raise ValueError("Ese día ya tiene una sesión de la materia. Respeta el reparto de horas indicado.")
+        if sesion[0]["horas_laboratorio"]:
+            cursor.execute("SELECT id_espacio FROM espacios WHERE LOWER(tipo_espacio) LIKE '%laboratorio%'")
+            labs = {f["id_espacio"] for f in cursor.fetchall()}
+            if sum(f["id_espacio"] in labs for f in materia) < sesion[0]["horas_laboratorio"]:
+                raise ValueError("La materia necesita más bloques de laboratorio. Conserva sus aulas o elige un laboratorio.")
+        _verificar_otros_horarios(cursor, contexto, resultado)
+        for f in cambios:
+            cursor.execute("""UPDATE celdas_horario SET id_dia=%s,id_bloque=%s,id_espacio=%s WHERE id_celda=%s""",
+                           (dia, f["id_bloque"], f["id_espacio"], f["id_celda"]))
+
+
+def firma_sesion(sesion):
+    return [(f["id_celda"], f["id_dia"], f["id_bloque"], f["id_espacio"], f["id_docente"]) for f in sesion]

@@ -36,12 +36,35 @@ class DistribucionTest(unittest.TestCase):
         verificar_continuidad(filas)
         return filas
 
+    def test_aula_compartida_prioriza_semestre_superior_y_accesibilidad(self):
+        plan = self.plan + [dict(self.plan[0], id_seccion=2, id_materia=2,
+                                 numero_semestre=8, codigo_grupo="08S-2630-D1")]
+        docentes = self.docentes + [dict(self.docentes[0], id_docente=2, id_materia=2)]
+        disponibles = [dict(id_docente=d, id_dia=1, id_bloque=i) for d in (1, 2) for i in (1, 2, 3)]
+        for fila in plan:
+            fila["id_espacio"] = 2
+        for baja, aula in ((False, 2), (True, 1)):
+            docentes[1]["requiere_planta_baja"] = baja
+            filas, _ = optimizar(plan, docentes, self.aulas, self.franjas, disponibles, [])
+            self.assertEqual([f["id_espacio"] for f in filas if f["id_seccion"] == 2], [aula]*3)
+            self.assertEqual({f["id_espacio"] for f in filas if f["id_seccion"] == 1}, {3-aula})
+
     def test_referencia_incompatible_vuelve_a_buscar(self):
         disponibles = [dict(id_docente=1, id_dia=1, id_bloque=i) for i in (2, 3, 4)]
         referencia = {(1, 1, 1, i): 1 for i in (1, 2, 3)}
         filas, _ = optimizar(self.plan, self.docentes, self.aulas, self.franjas,
                              disponibles, [], referencia=referencia)
         self.assertEqual({f["id_bloque"] for f in filas}, {2, 3, 4})
+
+    def test_otro_horario_excluye_las_horas_previas_aunque_haya_dos_aulas(self):
+        disponibles = [dict(id_docente=1, id_dia=1, id_bloque=i) for i in range(1, 5)]
+        anterior = {(1, 1, 1, i): 1 for i in (1, 2, 3)}
+        datos = self.plan, self.docentes, self.aulas, self.franjas, disponibles, []
+        filas, _ = optimizar(*datos, referencia=anterior, evitar=[anterior])
+        self.assertEqual({f["id_bloque"] for f in filas}, {2, 3, 4})
+        otra = {(1, 1, 1, i): 2 for i in (2, 3, 4)}
+        with self.assertRaisesRegex(ValueError, "No hay otra distribución"):
+            optimizar(*datos, referencia=otra, evitar=[anterior, otra])
 
     def test_referencia_valida_respeta_aula_obligatoria(self):
         disponibles = [dict(id_docente=1, id_dia=1, id_bloque=i) for i in self.disponibles]

@@ -1,10 +1,29 @@
 import unittest
+from unittest.mock import patch, Mock
+from contextlib import nullcontext
 
-from unefa.secciones import codigos_secciones
+from unefa.secciones import aplicar_sugerencias, codigos_secciones
+from unefa.conexion import Contexto, Usuario
 from unefa.vistas.generar_horario import optimizar
 
 
 class SeccionesTest(unittest.TestCase):
+    def test_solo_aplica_sugerencias_aceptadas_y_vigentes(self):
+        contexto = Contexto(Usuario(1, "Prueba", "Coordinador", 1), 1, 2)
+        cursor = Mock(rowcount=1)
+        propuestas = [dict(id_seccion=1, actual=5, sugerida=6), dict(id_seccion=2, actual=None, sugerida=7)]
+        with patch("unefa.secciones.transaccion", return_value=nullcontext(cursor)), \
+             patch("unefa.secciones.sugerencias_aulas", return_value=propuestas), \
+             patch("unefa.secciones.exigir_espacio") as validar:
+            with self.assertRaises(ValueError):
+                aplicar_sugerencias(contexto, 1, [])
+            with self.assertRaisesRegex(ValueError, "cambiaron"):
+                aplicar_sugerencias(contexto, 1, [dict(propuestas[1], actual=4)])
+            cursor.execute.assert_not_called()
+            aplicar_sugerencias(contexto, 1, propuestas[1:])
+            validar.assert_called_once_with(cursor, contexto, 7)
+            self.assertEqual(cursor.execute.call_args.args[1], (7, 2, 2, None))
+
     def test_numeracion_por_semestre(self):
         self.assertEqual(codigos_secciones("SIS", 8, [], 3), [
             ("08S-2630-D1", "D1"), ("08S-2630-D2", "D2"), ("08S-2630-D3", "D3"),

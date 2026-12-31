@@ -3,3 +3,4 @@ ortools
 bcrypt
 reportlab
 Pillow
+openpyxl>=3.1

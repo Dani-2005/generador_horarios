@@ -104,11 +104,11 @@ def mostrar_aplicacion(root, usuario):
         "Sustituciones docentes": vista_sustituciones,
         "Aulas y laboratorios": vista_espacios,
         "Validación de datos": lambda p, c: vista_preparacion(p, c, navegar, probar),
-        "Generar horarios": lambda p, c: vista_generar_horario(p, c, navegar, propuestas),
+        "Generar horarios": lambda p, c: vista_generar_horario(p, c, navegar, propuestas, ajustes),
         "Horarios generados": vista_visor_horarios,
     }
     for tipo in ("sección", "docente", "aula"):
-        vistas[f"Por {tipo}"] = lambda p, c, t=tipo: vista_reportes(p, c, t, ajustes["presencial"])
+        vistas[f"Por {tipo}"] = lambda p, c, t=tipo: vista_reportes(p, c, t)
     if usuario.administrador:
         vistas.update({
             "Asignación de aulas": lambda p, c: vista_asignacion_aulas(p, c, ajustes),

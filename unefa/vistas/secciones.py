@@ -7,7 +7,8 @@ from unefa.asignacion_aulas import ASIGNADOS, exigir_espacio
 from unefa.vistas.catalogos import Campo, Catalogo, SEMESTRES, pares, vista_catalogo
 from unefa.conexion import consultar, transaccion
 from unefa.distribucion import es_defensa, es_matematica, leer_reparto
-from unefa.secciones import codigos_secciones, crear_secciones
+from unefa.secciones import (aplicar_sugerencias, codigos_secciones, crear_secciones,
+                             periodos_anteriores, sugerencias_aulas)
 from unefa.vistas.interfaz import advertir, mostrar_guardado
 from unefa.vistas.interfaz import avisar_seleccion, dialogo, informar_error, llenar, opciones, tabla, titulo
 from unefa.vistas.planificacion import abrir_copia, seccion_del_periodo
@@ -152,9 +153,85 @@ def vista_semestres(padre, contexto):
     vista_catalogo(padre, contexto, SEMESTRES, (("Ver secciones", ver_secciones),))
 
 
+def sugerir_aulas(padre, contexto, recargar):
+    try:
+        periodos = periodos_anteriores(contexto)
+    except (Error, ValueError) as error:
+        informar_error(padre, error)
+        return
+    if not periodos:
+        advertir("Sugerir aulas", "No hay períodos anteriores con secciones de esta carrera.", parent=padre)
+        return
+    ventana, cuerpo = dialogo(padre, "Sugerir aulas del período anterior")
+    ttk.Label(cuerpo, text=f"Período de destino · {periodos[0]['destino']}", style="CardTitle.TLabel").pack(anchor="w")
+    ttk.Label(cuerpo, text="Período de origen").pack(anchor="w", pady=(12, 3))
+    combo = ttk.Combobox(cuerpo, state="readonly", width=35)
+    combo.pack(anchor="w")
+    ids = opciones(combo, [(p["id_periodo"], p["nombre_periodo"]) for p in periodos])
+    ttk.Label(cuerpo, text="Haz clic en cada propuesta que quieras aceptar. Solo cambiarán las aulas base marcadas.",
+              wraplength=720).pack(anchor="w", pady=10)
+    marco, lista = tabla(cuerpo, (("usar", "Aceptar", 90), ("antes", "Sección anterior", 160),
+                                 ("ahora", "Sección actual", 150), ("base", "Aula actual", 140),
+                                 ("nueva", "Aula sugerida", 150)), altura=7)
+    marco.pack(fill="both", expand=True)
+    estado = ttk.Label(cuerpo, wraplength=690, style="Muted.TLabel")
+    estado.pack(anchor="w", pady=10)
+    filas = {}
+    marcadas = set()
+
+    def actualizar():
+        guardar.state(["!disabled"] if marcadas else ["disabled"])
+        if not filas:
+            estado.configure(text="Sin propuestas nuevas. Se comparan secciones desde 3.º → 4.º con el mismo D. "
+                             "El origen debe tener aula base u horario publicado y el aula debe estar asignada "
+                             "a la carrera en el destino. Se omiten las aulas que ya coinciden.")
+        else:
+            nota = "   * Aula más usada en el horario publicado." if any(f["inferida"] for f in filas.values()) else ""
+            estado.configure(text=f"{len(marcadas)} de {len(filas)} seleccionadas.{nota}")
+
+    def cargar(*_):
+        marcadas.clear()
+        filas.clear()
+        try:
+            for fila in sugerencias_aulas(contexto, ids[combo.get()]):
+                filas[str(fila["id_seccion"])] = fila
+        except (Error, ValueError) as error:
+            informar_error(ventana, error)
+        llenar(lista, ((pk, ("☐", f["origen"], f["destino"], f["nombre_actual"] or "Sin aula",
+                             f["nombre_aula"] + (" *" if f["inferida"] else ""))) for pk, f in filas.items()))
+        actualizar()
+
+    def alternar(evento):
+        pk = lista.focus() if evento.keysym == "space" else lista.identify_row(evento.y)
+        if pk in filas:
+            marcadas.symmetric_difference_update({pk})
+            lista.set(pk, "usar", "☑ Sí" if pk in marcadas else "☐")
+            actualizar()
+
+    def aplicar():
+        try:
+            aplicar_sugerencias(contexto, ids[combo.get()], [f for pk, f in filas.items() if pk in marcadas])
+        except (Error, ValueError) as error:
+            informar_error(ventana, error)
+            return
+        ventana.destroy()
+        recargar()
+        mostrar_guardado(padre, mensaje=f"Aulas base actualizadas en {len(marcadas)} secciones.")
+
+    guardar = ttk.Button(cuerpo, text="Aplicar seleccionadas", command=aplicar, style="Primary.TButton")
+    guardar.pack(side="right")
+    ttk.Button(cuerpo, text="Cancelar", command=ventana.destroy).pack(side="right", padx=8)
+    combo.bind("<<ComboboxSelected>>", cargar)
+    lista.bind("<Button-1>", alternar)
+    lista.bind("<space>", alternar)
+    ventana.bind("<Escape>", lambda _: ventana.destroy())
+    cargar()
+
+
 def vista_secciones(padre, contexto):
     acciones = (("Materias y docentes", lambda pk, _: asignaciones(padre, contexto, pk)),)
-    generales = (("Copiar período", lambda recargar: abrir_copia(padre, contexto, recargar)),)
+    generales = (("Copiar período", lambda recargar: abrir_copia(padre, contexto, recargar)),
+                 ("Sugerir aulas", lambda recargar: sugerir_aulas(padre, contexto, recargar)))
     vista_catalogo(padre, contexto, SECCIONES, acciones, nuevo=nuevas_secciones, acciones_generales=generales)
 
 
