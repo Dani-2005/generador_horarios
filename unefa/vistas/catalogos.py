@@ -9,9 +9,10 @@ from mysql.connector import Error
 
 from unefa.asignacion_aulas import ASIGNADOS, exigir_espacio
 from unefa.conexion import consultar, escribir, transaccion
+from unefa.distribucion import MAX_BLOQUES_MATERIA_DIA, MAX_DIAS_CLASE, es_defensa, leer_reparto
 from unefa.secciones import completar_materias
 from unefa.vistas.calendario import campo_fecha
-from unefa.vistas.interfaz import confirmar_accion, mostrar_guardado
+from unefa.vistas.interfaz import aviso_periodo, confirmar_accion, mostrar_guardado, texto_busqueda
 from unefa.vistas.interfaz import avisar_seleccion, dialogo, informar_error, interruptor, llenar, opciones, tabla, titulo
 from unefa.vistas.planificacion import seccion_del_periodo
 
@@ -61,10 +62,78 @@ def pares(consulta, parametros=()):
 
 
 ELEMENTOS = {
-    "docentes": "un docente", "carreras": "una carrera", "semestres": "un semestre",
-    "periodos_academicos": "un período académico", "secciones": "una sección",
-    "materias": "una materia", "espacios": "un aula",
+    "docentes": ("un docente", "el docente"),
+    "carreras": ("una carrera", "la carrera"),
+    "semestres": ("un semestre", "el semestre"),
+    "periodos_academicos": ("un período académico", "el período académico"),
+    "secciones": ("una sección", "la sección"),
+    "materias": ("una materia", "la materia"),
+    "espacios": ("un aula", "el aula"),
 }
+
+
+HORAS = ("horas_teoricas", "horas_practicas", "horas_laboratorio")
+
+
+def campo_reparto(padre, variable, variables):
+    marco = ttk.Frame(padre)
+    datos = {campo.clave: valor for campo, valor, _ in variables}
+    partes = variable.get().split("+")
+    validar = (marco.register(lambda t: not t or (t.isascii() and t.isdecimal() and len(t) <= 2)), "%P")
+    entradas = []
+    aviso = ttk.Label(marco, style="Muted.TLabel")
+    aviso.grid(row=1, column=0, columnspan=6, sticky="w")
+
+    def actualizar(*_):
+        materia = {"nombre_asignatura": datos["nombre_asignatura"].get()}
+        valores = [datos[k].get().strip() for k in HORAS]
+        total = sum(int(v) for v in valores if v.isdecimal() and len(v) <= 3)
+        defensa = es_defensa(materia)
+        limite = min(total // 2, MAX_DIAS_CLASE)
+        usados = []
+        for i, (valor, celda) in enumerate(entradas):
+            if defensa or (i >= limite and not valor.get()) or (total < 4 and not valor.get()):
+                celda.grid_remove()
+            else:
+                celda.grid()
+                if valor.get():
+                    usados.append(valor.get())
+        variable.set("+".join(usados))
+        if defensa:
+            texto = "Fijo · 2 de terreno + 2 de teoría"
+        elif usados:
+            texto = f"{sum(map(int, usados))} de {total} bloques · Un día por casilla"
+        elif total < 4:
+            texto = f"{total} bloques · Una sola sesión" if total else "Indica las horas semanales"
+        else:
+            texto = f"{total} bloques · Máximo {MAX_BLOQUES_MATERIA_DIA} por día · Vacío para automático"
+        aviso.configure(text=texto)
+
+    for i in range(6):
+        celda = ttk.Frame(marco)
+        celda.grid(row=0, column=i)
+        if i:
+            ttk.Label(celda, text="+").pack(side="left")
+        valor = tk.StringVar(marco, value=partes[i] if i < len(partes) else "")
+        ttk.Entry(celda, width=3, justify="center", textvariable=valor,
+                  validate="key", validatecommand=validar).pack(side="left")
+        entradas.append((valor, celda))
+        valor.trace_add("write", actualizar)
+    for clave in (*HORAS, "nombre_asignatura"):
+        datos[clave].trace_add("write", actualizar)
+    actualizar()
+    return marco
+
+
+def validar_reparto(datos):
+    total = sum(datos[k] for k in HORAS)
+    if es_defensa(datos) and total != 4:
+        raise ValueError("Defensa Integral requiere cuatro bloques semanales.")
+    partes = leer_reparto(dict(datos, horas_semanales=total), datos["reparto_bloques"])
+    if partes is None:
+        raise ValueError(f"Distribuye los {total} bloques en sesiones de 2 a {MAX_BLOQUES_MATERIA_DIA} bloques por día "
+                         "o deja todas las casillas vacías para usar el reparto automático.")
+    datos["reparto_bloques"] = "+".join(map(str, partes)) or None
 
 
 def vista_catalogo(padre, contexto, catalogo, acciones=None, mostrar_titulo=True, nuevo=None, *,
@@ -78,6 +147,15 @@ def vista_catalogo(padre, contexto, catalogo, acciones=None, mostrar_titulo=True
         ttk.Label(padre, text="Selecciona un período para continuar.").pack(anchor="w")
         return
 
+    detalles = {
+        "docentes": "La disponibilidad y la carga se definen en cada período.",
+        "espacios": "La asignación de aulas a carreras se define en cada período.",
+        "materias": "El reparto de horas se aplica a todas las secciones de la materia.",
+        "semestres": "Las secciones de cada semestre pueden variar entre períodos.",
+        "secciones": "Puedes copiar secciones de otro período.",
+        "periodos_academicos": "Aquí se muestran todos los períodos registrados.",
+    }
+    aviso_periodo(padre, detalles.get(catalogo.tabla, ""), por_periodo=catalogo.por_periodo)
     busqueda = ttk.Frame(padre, style="Card.TFrame", padding=(12, 7))
     busqueda.pack(fill="x", pady=(0, 6))
     ttk.Label(busqueda, text="Buscar", style="Card.TLabel").pack(side="left", padx=(0, 8))
@@ -94,11 +172,11 @@ def vista_catalogo(padre, contexto, catalogo, acciones=None, mostrar_titulo=True
     registros = {}
 
     def mostrar(*_):
-        texto = filtro.get().strip().casefold()
+        texto = texto_busqueda(filtro.get().strip())
         llenar(vista, (
             (pk, [fila[clave] for clave, _, _ in catalogo.columnas])
             for pk, fila in registros.items()
-            if not texto or any(texto in str(fila[clave]).casefold() for clave, _, _ in catalogo.columnas)
+            if not texto or any(texto in texto_busqueda(fila[clave]) for clave, _, _ in catalogo.columnas)
         ))
         cantidad = len(vista.get_children())
         if texto:
@@ -112,15 +190,20 @@ def vista_catalogo(padre, contexto, catalogo, acciones=None, mostrar_titulo=True
         if catalogo.por_periodo:
             args += (contexto.periodo,)
         filas = consultar(sql, args)
+        if catalogo.tabla == "materias":
+            for fila in filas:
+                fila["reparto"] = "2+2 fijo" if es_defensa(fila) else fila.get("reparto_bloques") or "Automático"
         registros.clear()
         registros.update((fila[catalogo.pk], fila) for fila in filas)
         mostrar()
+
+    elemento, objeto = ELEMENTOS.get(catalogo.tabla, ("un registro", "el registro"))
 
     def seleccionado():
         seleccion = vista.selection()
         if seleccion:
             return int(seleccion[0])
-        avisar_seleccion(vista, ELEMENTOS.get(catalogo.tabla, "un registro"))
+        avisar_seleccion(vista, elemento)
         return None
 
     def ejecutar(accion):
@@ -151,7 +234,7 @@ def vista_catalogo(padre, contexto, catalogo, acciones=None, mostrar_titulo=True
             cargar()
             mostrar_guardado(padre, titulo="Registro eliminado")
         except (Error, ValueError) as error:
-            informar_error(padre, error)
+            informar_error(padre, error, al_eliminar=objeto)
 
     def editar(pk=None):
         actual = registros.get(pk, {})
@@ -166,7 +249,16 @@ def vista_catalogo(padre, contexto, catalogo, acciones=None, mostrar_titulo=True
                 valor = actual.get(campo.clave)
                 variable = tk.StringVar(value="" if valor is None else valor)
                 mapa = None
-                if campo.fuente:
+                if campo.tipo == "bool" and campo.fuente == "estatus_docente":
+                    estados = {nombre: pk for pk, nombre in pares(FUENTES[campo.fuente])}
+                    if not {"Activo", "Inactivo"} <= estados.keys():
+                        raise ValueError("Faltan los estatus Activo e Inactivo en el catálogo docente.")
+                    mapa = {False: estados["Inactivo"], True: estados["Activo"]}
+                    if pk is not None and valor not in mapa.values():
+                        raise ValueError("El estatus del docente no corresponde a Activo o Inactivo.")
+                    variable = tk.BooleanVar(master=cuerpo, value=pk is None or valor == mapa[True])
+                    widget = interruptor(cuerpo, variable, textos=("Inactivo", "Activo"), ajustes=ajustes)
+                elif campo.fuente:
                     parametros = (contexto.carrera,) if campo.fuente == "semestre" else ()
                     if campo.fuente == "espacio":
                         parametros = (contexto.carrera, contexto.periodo)
@@ -176,6 +268,8 @@ def vista_catalogo(padre, contexto, catalogo, acciones=None, mostrar_titulo=True
                 elif campo.tipo == "bool":
                     variable = tk.BooleanVar(master=cuerpo, value=bool(valor))
                     widget = interruptor(cuerpo, variable, ajustes=ajustes)
+                elif campo.tipo == "reparto":
+                    widget = campo_reparto(cuerpo, variable, variables)
                 elif campo.tipo == "fecha":
                     widget = campo_fecha(cuerpo, variable, inicio)
                     if campo.clave == "fecha_inicio":
@@ -207,6 +301,8 @@ def vista_catalogo(padre, contexto, catalogo, acciones=None, mostrar_titulo=True
                     if valor in ("", None) and not campo.opcional:
                         raise ValueError(f"Completa el campo «{campo.etiqueta}».")
                     datos[campo.clave] = None if valor == "" else valor
+                if catalogo.tabla == "materias":
+                    validar_reparto(datos)
                 if catalogo.tabla == "periodos_academicos" and datos["fecha_fin"] <= datos["fecha_inicio"]:
                     raise ValueError("La fecha de fin debe ser posterior al inicio del período.")
                 if catalogo.tabla == "semestres":

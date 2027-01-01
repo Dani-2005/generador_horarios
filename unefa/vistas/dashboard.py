@@ -59,7 +59,7 @@ def vista_dashboard(padre, contexto, navegar):
            (SELECT COUNT(*) FROM semestres WHERE id_carrera = %s) AS semestres,
            (SELECT COUNT(*) FROM docentes d
             JOIN estatus_docentes ed USING (id_estatus_docente)
-            WHERE ed.estatus = 'Activo' AND d.aprobado_desarrollo_docente = 1) AS docentes,
+            WHERE ed.estatus = 'Activo') AS docentes,
            (SELECT COUNT(*) FROM secciones s JOIN semestres n USING (id_semestre)
             JOIN estatus_secciones e USING (id_estatus_seccion)
             WHERE n.id_carrera = %s AND s.id_periodo = %s AND e.estatus = 'Activo') AS secciones,

@@ -5,6 +5,8 @@ from datetime import timedelta
 
 
 MAX_HUECO = 2
+MAX_DIAS_CLASE = 5
+MAX_BLOQUES_MATERIA_DIA = 4
 PATRON_MATEMATICA = r"^matem[áa]ticas? +(i{1,3}|[123])$"
 
 
@@ -19,12 +21,24 @@ def exigir_jornadas(modelo, materias_dia):
         modelo.Add(sum(activas) != 1)
 
 
+def costo_semana(modelo, dias):
+    """De lunes a sábado, reserva un día libre y favorece un segundo."""
+    if len(dias) < MAX_DIAS_CLASE:
+        return 0
+    quinto = modelo.NewBoolVar("quinto_dia")
+    modelo.Add(sum(dias) <= MAX_DIAS_CLASE - 1 + quinto)
+    return 800 * quinto
+
+
 def verificar_jornadas(filas):
     jornadas = defaultdict(list)
     totales = defaultdict(int)
     for f in filas:
         jornadas[f["id_seccion"], f["id_dia"]].append(f)
         totales[f["id_seccion"], f["id_materia"]] += 1
+    for seccion in {s for s, _ in jornadas}:
+        if sum(s == seccion for s, _ in jornadas) > MAX_DIAS_CLASE:
+            raise ValueError("Cada sección necesita al menos un día libre de lunes a sábado.")
     for (seccion, _), clases in jornadas.items():
         verificar_almuerzo(clases)
         clases.sort(key=lambda f: f["hora_inicio"])
@@ -50,7 +64,7 @@ def verificar_jornadas(filas):
 
 TERRENO = {(timedelta(minutes=m), timedelta(minutes=m+45)) for m in (420, 465)}
 AVISO_DEFENSA = ("Defensa Integral requiere dos bloques consecutivos de terreno el martes o jueves "
-                 "de 07:00 a 08:30 y dos de teoría en otro día de lunes a viernes.")
+                 "de 07:00 a 08:30 y dos de teoría en otro día de lunes a sábado.")
 
 
 def es_defensa(fila):
@@ -58,7 +72,7 @@ def es_defensa(fila):
 
 
 def solo_entre_semana(fila):
-    return es_defensa(fila) or es_matematica(fila)
+    return es_matematica(fila)
 
 
 def leer_reparto(materia, texto):
@@ -68,9 +82,9 @@ def leer_reparto(materia, texto):
     if es_defensa(materia) or not re.fullmatch(r"[0-9]{1,2}(?:[+][0-9]{1,2}){0,5}", texto):
         return None
     partes = tuple(map(int, texto.split("+")))
-    if len(partes) > (5 if es_matematica(materia) else 6):
+    if len(partes) > MAX_DIAS_CLASE:
         return None
-    if sum(partes) != materia["horas_semanales"] or any(n < 2 or n > 14 for n in partes):
+    if sum(partes) != materia["horas_semanales"] or any(not 2 <= n <= MAX_BLOQUES_MATERIA_DIA for n in partes):
         return None
     return partes
 
@@ -176,13 +190,33 @@ def verificar_continuidad(filas):
     for f in filas:
         grupos[f["id_seccion"], f["id_materia"], f["id_dia"]].append(f)
     for bloques in grupos.values():
+        if len(bloques) > MAX_BLOQUES_MATERIA_DIA:
+            materia = bloques[0].get("nombre_asignatura", "La materia")
+            raise ValueError(f"{materia} no puede superar {MAX_BLOQUES_MATERIA_DIA} bloques por día en la misma sección.")
         bloques.sort(key=lambda f: f["hora_inicio"])
         if any(a["hora_fin"] != b["hora_inicio"] for a, b in zip(bloques, bloques[1:])):
             raise ValueError("Los bloques de una materia en el mismo día deben ser consecutivos, sin pausas.")
+        if len({f.get("id_espacio") for f in bloques}) > 1:
+            materia = bloques[0].get("nombre_asignatura", "La clase")
+            raise ValueError(f"{materia} debe conservar el mismo salón durante toda la sesión.")
+
+
+def exigir_salon_unico(modelo, sesiones):
+    """Cada sesión diaria puede utilizar a lo sumo un salón, aunque cambie de hora."""
+    for aulas in sesiones.values():
+        if len(aulas) < 2:
+            continue
+        usadas = []
+        for variables in aulas.values():
+            uso = modelo.NewBoolVar("salon_sesion")
+            modelo.AddMaxEquality(uso, variables)
+            usadas.append(uso)
+        modelo.AddAtMostOne(usadas)
 
 
 def exigir_continuidad(modelo, opciones):
     """Cada materia de una sección puede comenzar una sola vez en un día."""
+    modelo.Add(sum(clase for _, clase in opciones) <= MAX_BLOQUES_MATERIA_DIA)
     inicios = []
     anterior, fin = 0, None
     for franja, clase in sorted(opciones, key=lambda par: par[0]["hora_inicio"]):
@@ -240,11 +274,15 @@ def exigir_almuerzo(modelo, orden, ocupacion, costos=None):
 def penalizar_jornada(modelo, conflictos, secciones, por_dia, unicos=None):
     """Reserva el almuerzo sin ampliar el límite de dos bloques libres consecutivos."""
     costos = []
+    dias = defaultdict(list)
     for dia, franjas in por_dia.items():
         orden = sorted(franjas, key=lambda f: f["hora_inicio"])
         n = len(orden)
         for seccion in secciones:
             ocupacion = [sum(conflictos.get(("seccion", seccion, dia, f["id_bloque"]), ())) for f in orden]
+            activo = modelo.NewBoolVar(f"jornada_{seccion}_{dia}")
+            modelo.AddMaxEquality(activo, ocupacion)
+            dias[seccion].append(activo)
             primero = modelo.NewIntVar(0, n, "primero")
             ultimo = modelo.NewIntVar(-1, n - 1, "ultimo")
             for i, ocupada in enumerate(ocupacion):
@@ -263,6 +301,7 @@ def penalizar_jornada(modelo, conflictos, secciones, por_dia, unicos=None):
             huecos = modelo.NewIntVar(0, n, "huecos")
             modelo.Add(huecos >= ultimo - primero + 1 - sum(ocupacion) - pausa)
             costos.append(35 * huecos)
+    costos.extend(costo_semana(modelo, semana) for semana in dias.values())
     return sum(costos)
 
 

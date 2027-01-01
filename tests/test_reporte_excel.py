@@ -5,7 +5,7 @@ import unittest
 from openpyxl import load_workbook
 from unefa.vistas.formato_unefa import exportar_seccion
 
-from unefa.vistas.reportes import DIAS, ENCABEZADOS, exportar_excel, nombre_reporte
+from unefa.vistas.reportes import DIAS, ENCABEZADOS, cuadricula, espacio, exportar_excel, nombre_reporte
 
 
 class ReporteExcel(unittest.TestCase):
@@ -53,6 +53,19 @@ class ReporteExcel(unittest.TestCase):
                 self.assertEqual(hoja[ref].value, None if semestre <= 2 else "2-15")
             for ref in ("E5", "F30"):
                 self.assertEqual(hoja[ref].value, None if semestre <= 2 else "030")
+
+    def test_defensa_solo_indica_el_aula_de_teoria(self):
+        base = dict(hora_inicio=timedelta(hours=7), hora_fin=timedelta(hours=7, minutes=45),
+                    codigo_grupo="01S-2630-D1", docente="Docente", nombre_asignatura="Defensa Integral I")
+        terreno = dict(base, id_dia=2, nombre_clase="Defensa Integral I (terreno)",
+                       terreno=True, nombre_ubicacion="Patio", codigo_aula="Patio")
+        teoria = dict(base, id_dia=3, nombre_clase="Defensa Integral I (teoría)",
+                      terreno=False, nombre_ubicacion="2-15", codigo_aula="030")
+        self.assertEqual(espacio(terreno), "")
+        self.assertEqual(espacio(teoria), "2-15")
+        fila = cuadricula([terreno, teoria])[0]
+        self.assertEqual(fila[2], "Defensa Integral I (terreno) · 01S-2630-D1 · Docente")
+        self.assertTrue(fila[3].endswith(" · 2-15"))
 
     def test_nombres_para_guardar(self):
         version = dict(nombre_periodo="2027/I", nombre_carrera="Ingeniería de Sistemas")

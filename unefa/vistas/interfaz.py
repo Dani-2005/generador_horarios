@@ -1,6 +1,7 @@
 """Componentes compartidos de la interfaz de escritorio."""
 
 import os
+import unicodedata
 from pathlib import Path
 import tkinter as tk
 from time import monotonic
@@ -321,6 +322,27 @@ def titulo(padre, nombre, descripcion=None):
         )
     else:
         ttk.Frame(padre, height=12).pack()
+
+
+_VOCALES = str.maketrans("áéíóúü", "aeiouu")
+
+
+def texto_busqueda(valor):
+    """Ignora acentos y mayúsculas en los filtros, conservando la ñ."""
+    return unicodedata.normalize("NFC", str(valor).casefold()).translate(_VOCALES)
+
+
+def aviso_periodo(padre, detalle="", *, por_periodo=False):
+    mensaje = ("Estos datos corresponden al período seleccionado." if por_periodo
+               else "Estos datos no dependen del período.")
+    banda = tk.Frame(padre, bg=AZUL_CLARO)
+    banda.pack(fill="x", pady=(0, 10))
+    tk.Frame(banda, width=3, bg=AZUL_REY).pack(side="left", fill="y")
+    texto = tk.Label(banda, text=mensaje + (" " + detalle if detalle else ""),
+                     bg=AZUL_CLARO, fg=AZUL_OSCURO, font=(FUENTE, 10, "bold"),
+                     anchor="w", justify="left", wraplength=700)
+    texto.pack(fill="x", padx=10, pady=6)
+    banda.bind("<Configure>", lambda e: texto.configure(wraplength=max(100, e.width - 30)))
 
 
 def tabla(padre, columnas, altura=12):
@@ -716,6 +738,44 @@ def avisar_seleccion(control, elemento):
     advertir("Selección necesaria", f"Selecciona {elemento}.", parent=control)
 
 
-def informar_error(padre, error):
-    detalle = error.msg if isinstance(error, Error) else str(error)
+_DEPENDENCIAS = {
+    "fk_semestres_carrera": "semestres asociados",
+    "fk_usuarios_carrera": "usuarios asociados",
+    "fk_materias_semestre": "materias asociadas",
+    "fk_secciones_semestre": "secciones asociadas",
+    "fk_secciones_periodo": "secciones asociadas",
+    "fk_hm_carrera": "horarios guardados",
+    "fk_hm_periodo": "horarios guardados",
+    "fk_var_periodo": "sustituciones docentes asociadas",
+    "fk_var_horario": "sustituciones docentes asociadas",
+    "fk_var_sale": "sustituciones asociadas",
+    "fk_var_entra": "sustituciones asociadas",
+}
+
+
+def _mensaje_bd(error, al_eliminar):
+    if error.errno in (1217, 1451):
+        accion = f"borrar {al_eliminar}" if al_eliminar else "modificar este registro"
+        motivo = next((texto for clave, texto in _DEPENDENCIAS.items() if clave in error.msg),
+                      "información asociada")
+        return f"No se puede {accion} porque tiene {motivo}."
+    if error.errno in (1216, 1452):
+        return "Uno de los registros seleccionados ya no existe. Actualiza la lista y vuelve a elegirlo."
+    if error.errno == 1062:
+        return "Ya existe un registro con esos datos. Revisa los valores antes de guardar."
+    if error.errno in (1048, 1364):
+        return "Completa los campos obligatorios antes de guardar."
+    if error.errno == 1406:
+        return "Uno de los campos supera la longitud permitida. Acorta el texto e inténtalo de nuevo."
+    if error.errno in (1205, 1213):
+        return "Otro proceso está usando estos datos. Espera unos segundos y vuelve a intentarlo."
+    if error.errno in (2002, 2003, 2006, 2013, 2055):
+        return "No hay conexión con la base de datos. Comprueba la conexión y vuelve a intentarlo."
+    if error.errno == 1644:  # Mensajes de validación definidos por la aplicación con SIGNAL.
+        return error.msg
+    return "No se pudo completar la operación en la base de datos. Si el problema persiste, avisa al administrador."
+
+
+def informar_error(padre, error, *, al_eliminar=None):
+    detalle = _mensaje_bd(error, al_eliminar) if isinstance(error, Error) else str(error)
     advertir("No se pudo completar la operación", detalle, parent=padre)

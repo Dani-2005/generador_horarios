@@ -15,15 +15,13 @@ DOCENTES = Catalogo(
      Campo("segundo_apellido", "Segundo apellido", opcional=True),
      Campo("telefono", "Teléfono (0000-0000000)"), Campo("email", "Correo"),
      Campo("id_dedicacion", "Dedicación", fuente="dedicacion"),
-     Campo("id_estatus_docente", "Estatus", fuente="estatus_docente"),
-     Campo("aprobado_desarrollo_docente", "Aprobado por Desarrollo Docente", "bool"),
+     Campo("id_estatus_docente", "Estatus", "bool", fuente="estatus_docente"),
      Campo("requiere_planta_baja", "Requiere clases en planta baja", "bool")),
     (("cedula", "Cédula", 100), ("nombre_completo", "Docente", 225),
-     ("dedicacion", "Dedicación", 235), ("aprobacion", "Aprobado", 86), ("estatus", "Estatus", 86)),
+     ("dedicacion", "Dedicación", 235), ("estatus", "Estatus", 86)),
     """SELECT d.*, CONCAT_WS(' ', primer_nombre, segundo_nombre, primer_apellido, segundo_apellido)
        AS nombre_completo, IF(t.nombre='Tiempo variable','Tiempo variable · Por hora',
-                           CONCAT('Planta · ',t.nombre)) AS dedicacion, e.estatus,
-       IF(aprobado_desarrollo_docente = 1, 'Sí', 'No') AS aprobacion
+                           CONCAT('Planta · ',t.nombre)) AS dedicacion, e.estatus
        FROM docentes d
        JOIN tipos_dedicacion t ON t.id_dedicacion = d.id_dedicacion
        JOIN estatus_docentes e ON e.id_estatus_docente = d.id_estatus_docente

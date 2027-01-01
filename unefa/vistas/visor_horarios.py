@@ -5,7 +5,7 @@ from mysql.connector import Error
 from unefa.asignacion_aulas import ASIGNADOS
 from unefa.conexion import consultar
 from unefa.horarios import FRANJAS_AJUSTE, firma_sesion, sesiones_ajustables, tramos_destino
-from unefa.horarios import avanzar_estado, celdas, estado_visible, mover_bloque, versiones
+from unefa.horarios import avanzar_estado, celdas, eliminar_version, estado_visible, mover_bloque, versiones
 from unefa.vistas.semana import HorarioSemanal, hora
 from unefa.vistas.coordinacion import AvisoLaboratorio
 from unefa.vistas.catalogos import pares
@@ -25,7 +25,6 @@ def vista_visor_horarios(padre, contexto):
     fila_version.pack(fill="x", pady=(0, 8))
     ttk.Label(fila_version, text="Versión").pack(side="left", padx=(0, 8))
     selector = ttk.Combobox(fila_version, state="readonly", width=32)
-    selector.pack(side="left", padx=(0, 8))
     filtro_frame = ttk.Frame(padre)
     filtro_frame.pack(fill="x", pady=(0, 10))
     filtros = {
@@ -94,6 +93,7 @@ def vista_visor_horarios(padre, contexto):
         siguiente = {"Borrador": "Marcar como revisado", "Revisado": "Publicar"}
         texto = siguiente.get(version["estado"]) if version else None
         ajustar.state(["!disabled"] if version and version["estado"] == "Borrador" else ["disabled"])
+        borrar.state(["!disabled"] if version else ["disabled"])
         if texto:
             boton.config(text=texto)
             boton.state(["!disabled"])
@@ -110,6 +110,26 @@ def vista_visor_horarios(padre, contexto):
         )
         opciones(selector, ((f["id_horario_maestro"], e) for e, f in versiones_por_etiqueta.items()), preferida)
         cargar_version()
+
+    def eliminar():
+        version = versiones_por_etiqueta.get(selector.get())
+        if not version:
+            return
+        aviso = (f"{selector.get()}\n{version['nombre_carrera']} · {version['nombre_periodo']}\n\n"
+                 "Se borrarán los horarios de todas las secciones de esta versión, incluso las que "
+                 "no muestra el filtro. Esta acción no se puede deshacer.")
+        if version["estado"] == "Publicado":
+            aviso += ("\n\nSi es la publicación vigente, la anterior volverá a estar vigente. "
+                      "Si no hay otra, el período quedará sin horario publicado para esta carrera.")
+        if not confirmar_accion("¿Eliminar horario?", aviso, parent=padre, eliminar=True):
+            return
+        try:
+            eliminar_version(contexto, version["id_horario_maestro"], version["estado"])
+        except (Error, ValueError) as error:
+            informar_error(padre, error, al_eliminar="el horario")
+            return
+        cargar()
+        mostrar_guardado(padre, titulo="Horario eliminado")
 
     def cambiar_estado():
         version = versiones_por_etiqueta.get(selector.get())
@@ -206,8 +226,11 @@ def vista_visor_horarios(padre, contexto):
 
     ajustar = ttk.Button(fila_version, text="Ajustar bloque", command=editar_bloque)
     boton = ttk.Button(fila_version, text="Cambiar estado", style="Primary.TButton", command=cambiar_estado)
-    boton.pack(side="left")
-    ajustar.pack(side="left", padx=6)
+    borrar = ttk.Button(fila_version, text="Eliminar horario", style="Danger.TButton", command=eliminar)
+    borrar.pack(side="right")
+    ajustar.pack(side="right", padx=6)
+    boton.pack(side="right")
+    selector.pack(side="left", fill="x", expand=True, padx=(0, 8))
     selector.bind("<<ComboboxSelected>>", cargar_version)
     tipo.bind("<<ComboboxSelected>>", cargar_filtro)
     elemento.bind("<<ComboboxSelected>>", render)

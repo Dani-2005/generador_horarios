@@ -36,6 +36,22 @@ class DistribucionTest(unittest.TestCase):
         verificar_continuidad(filas)
         return filas
 
+    def test_salon_unico_en_primero_aun_sin_optimizar_cambios(self):
+        for nombre, horas in (("Geometría Analítica", 4), ("Dibujo", 2)):
+            self.plan[0].update(nombre_asignatura=nombre, horas_semanales=horas)
+            disponibles = [dict(id_docente=1, id_dia=1, id_bloque=i) for i in range(1, horas+1)]
+            ocupadas = [dict(self.franjas[0], id_docente=9, id_espacio=1)]
+            with patch("unefa.vistas.generar_horario.mejorar_continuidad",
+                       side_effect=lambda modelo, solver, estado, *args: (solver, estado)):
+                filas, _ = optimizar(self.plan, self.docentes, self.aulas, self.franjas, disponibles, ocupadas)
+                self.assertEqual([f["id_espacio"] for f in filas], [2] * horas)
+                filas[-1]["id_espacio"] = 1
+                with self.assertRaisesRegex(ValueError, "mismo salón"):
+                    verificar_continuidad(filas)
+                ocupadas.append(dict(self.franjas[1], id_docente=9, id_espacio=2))
+                with self.assertRaisesRegex(ValueError, "solución compatible"):
+                    optimizar(self.plan, self.docentes, self.aulas, self.franjas, disponibles, ocupadas)
+
     def test_aula_compartida_prioriza_semestre_superior_y_accesibilidad(self):
         plan = self.plan + [dict(self.plan[0], id_seccion=2, id_materia=2,
                                  numero_semestre=8, codigo_grupo="08S-2630-D1")]
@@ -103,15 +119,11 @@ class DistribucionTest(unittest.TestCase):
                 parte = "(terreno)" if f["id_dia"] == dia else "(teoría)"
                 self.assertTrue(f["nombre_clase"].endswith(parte))
 
-    def test_defensa_no_admite_teoria_el_sabado(self):
-        with self.assertRaisesRegex(ValueError, "suficientes bloques"):
-            self.defensa(2, dia_teoria=6)
-        filas = self.defensa(4, dia_teoria=5)
-        for f in filas:
-            if not f["terreno"]:
-                f["id_dia"] = 6
-        with self.assertRaisesRegex(ValueError, "lunes a viernes"):
-            verificar_continuidad(filas)
+
+    def test_defensa_admite_teoria_el_sabado(self):
+        filas = self.defensa(2, dia_teoria=6)
+        verificar_continuidad(filas)
+        self.assertEqual([f["id_dia"] for f in filas if not f["terreno"]], [6, 6])
 
     def test_defensa_sin_franja_valida(self):
         for dia, inicio in ((3, 420), (2, 465)):

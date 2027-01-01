@@ -4,7 +4,7 @@ from mysql.connector import Error
 from unefa.asignacion_aulas import AULA_FIJA, ASIGNADOS
 from unefa.conexion import consultar
 from unefa.distribucion import PATRON_MATEMATICA, es_defensa, solo_entre_semana, leer_reparto
-from unefa.vistas.interfaz import confirmar_accion, mostrar_guardado
+from unefa.vistas.interfaz import confirmar_accion, mostrar_guardado, texto_busqueda
 from unefa.vistas.interfaz import avisar_seleccion, informar_error, llenar, tabla, titulo
 from unefa.datos_prueba import PERIODO
 from unefa.vistas.secciones import asignaciones
@@ -23,14 +23,13 @@ def revisar(contexto):
               JOIN materias mat ON mat.id_materia=dm.id_materia
               LEFT JOIN disponibilidad_docentes dd ON dd.id_docente=d.id_docente AND dd.id_periodo=%s
                   AND dd.esta_disponible=1
-                  AND (dd.id_dia<>6 OR (LOWER(TRIM(mat.nombre_asignatura)) NOT REGEXP %s
-                       AND LOWER(TRIM(mat.nombre_asignatura)) NOT LIKE 'defensa integral%'))
+                  AND (dd.id_dia<>6 OR LOWER(TRIM(mat.nombre_asignatura)) NOT REGEXP %s)
               JOIN semestres sem ON sem.id_semestre=mat.id_semestre
-              WHERE sem.id_carrera=%s AND ed.estatus='Activo' AND d.aprobado_desarrollo_docente=1
+              WHERE sem.id_carrera=%s AND ed.estatus='Activo'
               GROUP BY dm.id_materia,d.id_docente,d.requiere_planta_baja,t.nombre,t.horas_maximas,cp.horas_lectivas
            )
            SELECT n.numero_semestre,s.id_seccion,s.codigo_grupo,m.id_materia,m.nombre_asignatura,
-                  m.horas_semanales,m.horas_laboratorio,ms.id_ms,a.id_espacio AS id_aula_obligatoria,ms.reparto_bloques,
+                  m.horas_semanales,m.horas_laboratorio,ms.id_ms,a.id_espacio AS id_aula_obligatoria,m.reparto_bloques,
                   a.planta AS planta_fija,a.tipo_espacio AS tipo_fijo,ea.estatus AS estatus_fijo,
                   CONCAT(a.nombre_ubicacion,' (',a.codigo_aula,')') AS aula_fija,
                   EXISTS(SELECT 1 FROM espacios_carrera_periodo ep WHERE ep.id_periodo=s.id_periodo
@@ -107,9 +106,9 @@ def diagnostico(contexto):
             estado, destino = "Materia sin asignar", "Asignación de materias"
             detalle = "Elige la materia y guarda su asignación en esta sección."
         elif leer_reparto(f, f.get("reparto_bloques")) is None:
-            estado, destino = "Reparto de horas inválido", "Asignación de materias"
+            estado, destino = "Reparto de horas inválido", "Pensum"
             detalle = (f"El reparto «{f['reparto_bloques']}» no es válido para {horas} bloques semanales. "
-                       "Corrige la suma y el mínimo por sesión o deja las casillas vacías para usar el reparto automático.")
+                       "Usa de 2 a 4 bloques por día que sumen el total semanal o deja las casillas vacías para el reparto automático.")
         elif problema := problema_salon(f):
             estado, destino = problema
             detalle = "Este salón es obligatorio para la materia. "
@@ -119,7 +118,7 @@ def diagnostico(contexto):
                 detalle += "Cambia el salón obligatorio por uno compatible o elige Automático."
         elif not f["habilitados"]:
             estado, destino = "Sin docente habilitado", "Docentes"
-            detalle = "Habilita la materia para un docente activo y aprobado. Revisa también su disponibilidad en este período."
+            detalle = "Habilita la materia para un docente activo. Revisa también su disponibilidad en este período."
         elif f.get("carga_total") is not None and f["carga_total"] < f["horas_semanales"]:
             estado, destino = f"Carga de {f['carga_total']} de {horas} bloques", "Disponibilidad y carga"
         elif (f.get("carga_total") is not None and not es_defensa(f)
@@ -224,10 +223,10 @@ def vista_preparacion(padre, contexto, navegar, probar):
             cambiar.pack(side="left", padx=6)
 
     def filtrar(*_):
-        texto = buscar.get().strip().casefold()
+        texto = texto_busqueda(buscar.get().strip())
         items = [(i, (f["numero_semestre"], f["codigo_grupo"], f["nombre_asignatura"], f["estado"]))
                  for i, f in registros.items() if (modo.current() or f["destino"])
-                 and texto in f"{f['codigo_grupo']} {f['nombre_asignatura']} {f['estado']}".casefold()]
+                 and texto in texto_busqueda(f"{f['codigo_grupo']} {f['nombre_asignatura']} {f['estado']}")]
         llenar(lista, items)
         if items:
             lista.selection_set(items[0][0])

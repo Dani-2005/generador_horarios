@@ -29,10 +29,12 @@ class SustitucionesTest(TestCase):
         self.e = Escenario(s, {f["id_celda"]: f for f in clases}, [clases], {1, 2}, docentes,
                            {(i, *k) for i in docentes for k in franjas}, salones, franjas)
 
-    def test_sustitucion_no_mueve_teoria_de_defensa_al_sabado(self):
+    def test_teoria_sabado_requiere_disponibilidad(self):
         clase = dict(self.e.propios[1], nombre_asignatura="Defensa Integral I")
         self.assertTrue(self.e.permitido(3, clase, 1, 1, 1))
         self.assertFalse(self.e.permitido(3, clase, 6, 1, 1))
+        self.e.disponibles.add((3, 6, 1))
+        self.assertTrue(self.e.permitido(3, clase, 6, 1, 1))
 
     def test_directa_respeta_la_publicacion(self):
         self.assertEqual(self.e.candidatos(), [(3, "3", 3, 1)])

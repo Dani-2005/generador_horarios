@@ -137,6 +137,7 @@ CREATE TABLE IF NOT EXISTS materias (
   horas_practicas     TINYINT NOT NULL DEFAULT 0,
   horas_laboratorio   TINYINT NOT NULL DEFAULT 0,
   requiere_laboratorio BOOLEAN NOT NULL DEFAULT FALSE,
+  reparto_bloques VARCHAR(24) NULL,
   horas_semanales     TINYINT AS (horas_teoricas + horas_practicas + horas_laboratorio) STORED,
   CONSTRAINT fk_materias_semestre FOREIGN KEY (id_semestre) REFERENCES semestres (id_semestre),
   CONSTRAINT chk_materias_horas CHECK (horas_teoricas >= 0 AND horas_practicas >= 0 AND horas_laboratorio >= 0),
@@ -461,10 +462,10 @@ BEGIN
 
   SELECT COUNT(*) INTO v_n
   FROM docentes d JOIN estatus_docentes e ON e.id_estatus_docente = d.id_estatus_docente
-  WHERE d.id_docente = p_docente AND e.estatus = 'Activo' AND d.aprobado_desarrollo_docente = 1;
+  WHERE d.id_docente = p_docente AND e.estatus = 'Activo';
   IF v_n = 0 THEN
     SIGNAL SQLSTATE '45000'
-      SET MESSAGE_TEXT = 'Error: el docente no está activo o no fue aprobado por Desarrollo Docente.';
+      SET MESSAGE_TEXT = 'Error: el docente no está activo.';
   END IF;
 
   SELECT COUNT(*) INTO v_n

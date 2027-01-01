@@ -5,7 +5,7 @@ from mysql.connector import Error
 
 from unefa.vistas.catalogos import pares
 from unefa.conexion import consultar, crear_usuario, escribir
-from unefa.vistas.interfaz import mostrar_guardado
+from unefa.vistas.interfaz import aviso_periodo, mostrar_guardado
 from unefa.vistas.interfaz import avisar_seleccion, dialogo, informar_error, llenar, opciones, tabla, titulo
 
 
@@ -13,6 +13,7 @@ def vista_usuarios(padre, contexto):
     if not contexto.usuario.administrador:
         raise ValueError("La gestión de cuentas requiere un superadministrador.")
     titulo(padre, "Usuarios")
+    aviso_periodo(padre)
     barra = ttk.Frame(padre)
     barra.pack(fill="x", pady=(0, 8))
     marco, vista = tabla(padre, (("usuario", "Usuario", 130), ("correo", "Correo", 200),

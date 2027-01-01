@@ -17,11 +17,12 @@ MATERIAS = Catalogo(
      Campo("horas_teoricas", "Horas teóricas", "int"),
      Campo("horas_practicas", "Horas prácticas", "int"),
      Campo("horas_laboratorio", "Horas de laboratorio", "int"),
+     Campo("reparto_bloques", "Dividir horas de materia", "reparto", opcional=True),
      Campo("requiere_laboratorio", "¿Requiere salón de laboratorio?", "bool")),
     (("codigo_materia", "Código", 95), ("nombre_asignatura", "Asignatura", 230),
      ("numero_semestre", "Semestre", 82), ("horas_teoricas", "Teoría", 72),
      ("horas_practicas", "Práctica", 72), ("horas_laboratorio", "Lab.", 72),
-     ("horas_semanales", "Total", 72), ("usa_lab", "Requiere lab.", 112)),
+     ("horas_semanales", "Total", 72), ("reparto", "Reparto", 110), ("usa_lab", "Requiere lab.", 112)),
     """SELECT m.*, s.numero_semestre, IF(m.requiere_laboratorio, 'Sí', 'No') AS usa_lab
        FROM materias m JOIN semestres s USING (id_semestre)
        WHERE s.id_carrera = %s ORDER BY s.numero_semestre, m.nombre_asignatura""",
@@ -36,7 +37,7 @@ SISTEMAS = replace(
     nombre="Pensum de Sistemas · Diurno 2010",
     columnas=(*MATERIAS.columnas[:3], ("horas_teoricas", "T", 38), ("horas_practicas", "P", 38),
               ("horas_laboratorio", "L", 38), ("horas_semanales", "Total", 50),
-              ("uc", "UC", 42), ("usa_lab", "Requiere lab.", 112), ("requisitos", "Requisitos", 176)),
+              ("reparto", "Reparto", 110), ("uc", "UC", 42), ("usa_lab", "Requiere lab.", 112), ("requisitos", "Requisitos", 176)),
     consulta="""SELECT m.*, s.numero_semestre, IF(m.requiere_laboratorio, 'Sí', 'No') AS usa_lab,
                        p.uc, p.requisitos
                 FROM materias m JOIN semestres s USING (id_semestre)

@@ -15,7 +15,8 @@ from ortools.sat.python import cp_model
 
 from unefa.asignacion_aulas import AULA_FIJA, ASIGNADOS, capacidad
 from unefa.conexion import cerrar_lectura, consultar
-from unefa.distribucion import exigir_reparto
+from unefa.diagnostico_reparto import ConflictoReparto, comprobar_sesiones, explicar_reparto
+from unefa.distribucion import exigir_reparto, exigir_salon_unico
 from unefa.distribucion import es_tarde, exigir_continuidad, exigir_jornadas, indicadores, penalizar_jornada, solo_entre_semana
 from unefa.distribucion import TERRENO, consolidar_terreno, es_defensa, exigir_defensa, reservar_recursos, rotular_defensa
 from unefa.horarios import guardar_version, se_solapan, versiones
@@ -33,7 +34,7 @@ PREFERENCIAS = Path(__file__).resolve().parents[2] / ".preferencias"
 def firma(datos):
     texto = json.dumps([sorted(json.dumps(f, sort_keys=True, default=str) for f in grupo)
                         for grupo in datos])
-    return sha256(("aulas-ordinarias-v1:" + texto).encode()).hexdigest()
+    return sha256(("dias-libres-v3:" + texto).encode()).hexdigest()
 
 
 def distribucion(filas):
@@ -54,16 +55,21 @@ def anteriores(contexto, previa):
 
 
 def generar(contexto, datos, *, evitar=()):
+    plan, docentes, _, franjas, disponibles, ocupadas = datos
+    comprobar_sesiones(plan, docentes, franjas, disponibles, ocupadas)
     ruta = PREFERENCIAS / f"horas-{contexto.carrera}-{contexto.periodo}.json"
     clave = firma(datos)
     horas = {}
+    anterior = {}
     try:
         guardado = json.loads(ruta.read_text(encoding="utf8"))
+        anterior = {(s, m, d, b): aula for s, m, d, b, aula in guardado["horas"]}
         if guardado["firma"] == clave:
-            horas = {(s, m, d, b): aula for s, m, d, b, aula in guardado["horas"]}
+            horas = anterior
     except (OSError, ValueError, KeyError, TypeError):
         pass
-    filas, metricas = optimizar(*datos, referencia=evitar[0] if evitar else horas, evitar=evitar)
+    filas, metricas = optimizar(*datos, referencia=evitar[0] if evitar else horas, evitar=evitar,
+                               anterior=anterior)
     nuevas = [[f["id_seccion"], f["id_materia"], f["id_dia"], f["id_bloque"], f["id_espacio"]]
               for f in filas]
     try:
@@ -87,7 +93,7 @@ def cargar_datos(contexto):
     plan = consultar(
         f"""SELECT s.id_seccion, n.numero_semestre, base.id_espacio, s.codigo_grupo,
                   m.id_materia, m.nombre_asignatura, m.horas_semanales, m.requiere_laboratorio,
-                  ms.id_ms, ms.id_docente AS preferido, a.id_espacio AS id_aula_obligatoria, ms.reparto_bloques
+                  ms.id_ms, ms.id_docente AS preferido, a.id_espacio AS id_aula_obligatoria, m.reparto_bloques
            FROM secciones s JOIN estatus_secciones e USING (id_estatus_seccion)
            JOIN semestres n USING (id_semestre) JOIN materias m ON m.id_semestre = s.id_semestre
            LEFT JOIN materia_seccion ms ON ms.id_seccion = s.id_seccion AND ms.id_materia = m.id_materia
@@ -106,7 +112,7 @@ def cargar_datos(contexto):
         raise ValueError(f"Faltan {len(faltantes)} asignaciones de materias a secciones.\n{ejemplo}")
 
     docentes = consultar(
-        """SELECT d.id_docente, dm.id_materia, t.nombre AS dedicacion, d.requiere_planta_baja,
+        """SELECT d.id_docente, dm.id_materia, t.nombre AS dedicacion, d.requiere_planta_baja, t.horas_maximas AS tope_semanal,
                   CONCAT_WS(' ',d.primer_nombre,d.primer_apellido) AS docente,
                   LEAST(t.horas_maximas,COALESCE(cp.horas_lectivas,IF(t.nombre='Tiempo variable',0,t.horas_maximas))) AS horas_maximas
            FROM docentes d
@@ -116,7 +122,7 @@ def cargar_datos(contexto):
            JOIN estatus_docentes e USING (id_estatus_docente)
            JOIN materias mat ON mat.id_materia=dm.id_materia
            JOIN semestres sem ON sem.id_semestre=mat.id_semestre
-           WHERE sem.id_carrera = %s AND e.estatus = 'Activo' AND d.aprobado_desarrollo_docente = 1
+           WHERE sem.id_carrera = %s AND e.estatus = 'Activo'
            ORDER BY t.horas_maximas, d.id_docente""", (contexto.periodo, carrera),
     )
     aulas = consultar(
@@ -136,24 +142,50 @@ def cargar_datos(contexto):
     return plan, docentes, aulas, franjas, disponibles, externos(contexto)
 
 
-def mejorar_continuidad(modelo, solver, estado, decisiones, plantas, penalizaciones, inicio, recursos):
+def mejorar_continuidad(completo, solver, estado, decisiones, plantas, recursos):
     """Conserva docentes y horas. Optimiza los espacios de las clases ya programadas."""
     grupos = defaultdict(list)
     semana = defaultdict(lambda: defaultdict(list))
     semestres = {}
     bases = {}
-    prioridad = {}
+    sesiones = defaultdict(list)
+    prioridad = defaultdict(list)
+    modelo = cp_model.CpModel()
     for materia, f, clase, docentes, aulas in decisiones:
-        if solver.Value(clase):
-            seccion = materia["id_seccion"]
-            # Fijar el docente fija también la clase. El total semanal impide crear otras.
-            docente, elegido = next((pk, var) for pk, var in docentes.items() if solver.Value(var))
-            modelo.Add(elegido == 1)
-            en_aula = any(solver.Value(var) for var in aulas.values())
-            baja = recursos[docente].get("requiere_planta_baja", False)
-            grupos[seccion, f["id_dia"]].append((f, baja, aulas if en_aula else {}, materia))
-            semestres[seccion] = materia.get("numero_semestre", 1)
-            bases[seccion] = materia.get("id_espacio")
+        if not solver.Value(clase):
+            continue
+        seccion = materia["id_seccion"]
+        docente, elegido = next((pk, var) for pk, var in docentes.items() if solver.Value(var))
+        completo.Add(elegido == 1)
+        baja = recursos[docente].get("requiere_planta_baja", False)
+        actual = next((pk for pk, var in aulas.items() if solver.Value(var)), None)
+        semestres[seccion] = materia.get("numero_semestre", 1)
+        bases[seccion] = materia.get("id_espacio")
+        if actual is None:
+            grupos[seccion, f["id_dia"]].append((f, baja, {}, materia))
+            continue
+        sesiones[seccion, f["id_dia"], materia["id_materia"]].append((f, baja, aulas, materia, actual))
+
+    # Solo las aulas disponibles durante la sesión completa son candidatas.
+    reservas = defaultdict(list)
+    vinculos = []
+    for (seccion, dia, _), bloques in sesiones.items():
+        comunes = set.intersection(*(set(aulas) for _, _, aulas, _, _ in bloques))
+        if any(baja for _, baja, _, _, _ in bloques):
+            comunes = {pk for pk in comunes if plantas[pk] == 1}
+        opciones = {pk: modelo.NewBoolVar("aula_sesion") for pk in sorted(comunes)}
+        modelo.AddExactlyOne(opciones.values())
+        inicio_clase = min(f["hora_inicio"] for f, *_ in bloques)
+        fin_clase = max(f["hora_fin"] for f, *_ in bloques)
+        for pk, var in opciones.items():
+            modelo.AddHint(var, int(pk == bloques[0][4]))
+            for desde, hasta, otra in reservas[pk, dia]:
+                if se_solapan(inicio_clase, fin_clase, desde, hasta):
+                    modelo.AddAtMostOne(var, otra)
+            reservas[pk, dia].append((inicio_clase, fin_clase, var))
+            vinculos.append((var, bloques[0][2][pk]))
+        for f, baja, _, materia, _ in bloques:
+            grupos[seccion, dia].append((f, baja, opciones, materia))
 
     costos = []
     for (seccion, _), bloques in grupos.items():
@@ -172,12 +204,11 @@ def mejorar_continuidad(modelo, solver, estado, decisiones, plantas, penalizacio
                 anterior = None
                 continue
             priorizar = semestres[seccion] >= 3 and materia["id_materia"] not in flexibles
+            if base in aulas and not priorizar:
+                costos.append(1 - aulas[base])
             if priorizar and base in aulas:
-                clave = base, f["id_dia"], f["id_bloque"]
-                if clave not in prioridad or semestres[seccion] > prioridad[clave][0]:
-                    prioridad[clave] = semestres[seccion], aulas[base]
+                prioridad[semestres[seccion]].append(aulas[base])
             for pk, var in aulas.items():
-                modelo.AddHint(var, solver.Value(var))
                 if priorizar:
                     semana[seccion][pk].append(var)
             aula = sum(pk * var for pk, var in aulas.items())
@@ -205,34 +236,52 @@ def mejorar_continuidad(modelo, solver, estado, decisiones, plantas, penalizacio
         modelo.AddMaxEquality(principal, cantidades)
         costos.append(peso * (sum(cantidades) - principal))
 
-    restante = 30 - (monotonic() - inicio)
-    if not costos or restante <= 0:
+    if not costos and not prioridad:
         return solver, estado
-    modelo.Minimize(sum(penalizaciones) + sum(costos))
-    ajuste = cp_model.CpSolver()
-    ajuste.parameters.num_search_workers = 4
-    # Reservar cada aula por bloque para el semestre más avanzado que la solicita.
-    # Si hay conflictos, liberar primero las reservas de los semestres inferiores.
-    if prioridad and restante >= 2:
-        niveles = sorted({sem for sem, _ in prioridad.values()})
-        for minimo in niveles:
-            prueba = modelo.clone()
-            for semestre, var in prioridad.values():
-                if semestre >= minimo:
-                    prueba.Add(var == 1)
-            ajuste.parameters.max_time_in_seconds = min(4, 30 - (monotonic() - inicio))
-            if ajuste.parameters.max_time_in_seconds <= 0:
-                return solver, estado
-            resultado = ajuste.Solve(prueba)
-            if resultado in (cp_model.FEASIBLE, cp_model.OPTIMAL):
-                return ajuste, cp_model.FEASIBLE
-            if resultado != cp_model.INFEASIBLE:
-                break
-    ajuste.parameters.max_time_in_seconds = max(0.1, min(4, 30 - (monotonic() - inicio)))
-    resultado = ajuste.Solve(modelo)
-    if resultado not in (cp_model.FEASIBLE, cp_model.OPTIMAL):
+    # Mantener la reutilización de salones y el aula base de los primeros semestres.
+    por_aula = defaultdict(list)
+    for (pk, dia), franjas in reservas.items():
+        abierta = modelo.NewBoolVar("abierta")
+        modelo.AddMaxEquality(abierta, [var for _, _, var in franjas])
+        costos.append(6 * abierta)
+        por_aula[pk].append(abierta)
+    for dias in por_aula.values():
+        usada = modelo.NewBoolVar("usada")
+        modelo.AddMaxEquality(usada, dias)
+        costos.append(12 * usada)
+
+    # Maximizar primero los bloques en aula base del semestre más avanzado.
+    # Cada nivel conserva lo conseguido para los anteriores.
+    mejor = None
+    for nivel in [*sorted(prioridad, reverse=True), None]:
+        if nivel is None:
+            modelo.Minimize(sum(costos))
+        else:
+            objetivo = sum(prioridad[nivel])
+            modelo.Maximize(objetivo)
+        ajuste = cp_model.CpSolver()
+        ajuste.parameters.num_search_workers = 4
+        ajuste.parameters.max_time_in_seconds = 2 if nivel is None else 0.8
+        if ajuste.Solve(modelo) not in (cp_model.FEASIBLE, cp_model.OPTIMAL):
+            break
+        mejor = ajuste
+        if nivel is not None:
+            modelo.Add(objetivo >= ajuste.Value(objetivo))
+            modelo.ClearHints()
+            for var, _ in vinculos:
+                modelo.AddHint(var, ajuste.Value(var))
+    if mejor is None:
         return solver, estado
-    return ajuste, cp_model.OPTIMAL if estado == resultado == cp_model.OPTIMAL else cp_model.FEASIBLE
+    # Revalidar la propuesta con todas las restricciones del modelo original.
+    for var, original in vinculos:
+        if mejor.Value(var):
+            completo.Add(original == 1)
+    verificador = cp_model.CpSolver()
+    verificador.parameters.max_time_in_seconds = 5
+    verificador.parameters.num_search_workers = 4
+    if verificador.Solve(completo) in (cp_model.FEASIBLE, cp_model.OPTIMAL):
+        return verificador, cp_model.FEASIBLE
+    return solver, estado
 
 
 def penalizar_coincidencias(modelo, decisiones):
@@ -254,7 +303,8 @@ def penalizar_coincidencias(modelo, decisiones):
     return costos
 
 
-def optimizar(plan, docentes, aulas, franjas, disponibles, ocupadas, *, referencia=None, evitar=()):
+def optimizar(plan, docentes, aulas, franjas, disponibles, ocupadas, *, referencia=None, evitar=(),
+              anterior=(), _sondeo=None):
     inicio = monotonic()
     modelo = cp_model.CpModel()
     vars_conflictos = defaultdict(list)
@@ -298,7 +348,7 @@ def optimizar(plan, docentes, aulas, franjas, disponibles, ocupadas, *, referenc
     for i, materia in enumerate(plan):
         docente_asignable = candidatos[materia["id_materia"]]
         if not docente_asignable:
-            raise ValueError(f"No hay docentes activos, aprobados y habilitados para {materia['nombre_asignatura']}.")
+            raise ValueError(f"No hay docentes activos y habilitados para {materia['nombre_asignatura']}.")
         fija = materia.get("id_aula_obligatoria")
         admitidas = [a for a in aulas if a["id_espacio"] == fija] if fija is not None else aulas
         if not admitidas:
@@ -439,7 +489,7 @@ def optimizar(plan, docentes, aulas, franjas, disponibles, ocupadas, *, referenc
     # Primero busca horas sin multiplicar cada posibilidad por todas las aulas.
     # En esta pasada solo cuentan los cupos libres. El modelo completo verifica
     # luego cada aula obligatoria, la accesibilidad y las reservas externas.
-    if not referencia and len(secciones) > 1 and any(m.get("requiere_laboratorio") for m in plan):
+    if _sondeo is None and not referencia and len(secciones) > 1:
         cupos = defaultdict(list)
         for (_, f, clase, _, _), (_, patio) in zip(decisiones, solicitudes):
             cupos[f["id_dia"], f["id_bloque"]].append(clase - patio)
@@ -457,6 +507,7 @@ def optimizar(plan, docentes, aulas, franjas, disponibles, ocupadas, *, referenc
     por_espacio = defaultdict(list)
     por_espacio_dia = defaultdict(list)
     aulas_por_bloque = defaultdict(list)
+    salas_sesion = defaultdict(lambda: defaultdict(list))
     for i, (decision, solicitud) in enumerate(zip(decisiones, solicitudes)):
         materia, f, clase, opciones_docente, opciones_espacio = decision
         posibles_aulas, patio = solicitud
@@ -465,6 +516,7 @@ def optimizar(plan, docentes, aulas, franjas, disponibles, ocupadas, *, referenc
             pk = espacio["id_espacio"]
             var = modelo.NewBoolVar(f"e_{i}_{dia}_{bloque}_{pk}")
             opciones_espacio[pk] = var
+            salas_sesion[materia["id_seccion"], materia["id_materia"], dia][pk].append(var)
             por_espacio[pk].append(var)
             por_espacio_dia[pk, dia].append(var)
             aulas_por_bloque["espacio", pk, dia, bloque].append(var)
@@ -477,6 +529,7 @@ def optimizar(plan, docentes, aulas, franjas, disponibles, ocupadas, *, referenc
         necesita_baja = [var for d, var in opciones_docente.items() if recursos[d].get("requiere_planta_baja")]
         if necesita_baja:
             modelo.Add(sum(necesita_baja) <= patio + sum(var for pk, var in opciones_espacio.items() if plantas[pk] == 1))
+    exigir_salon_unico(modelo, salas_sesion)
     evitar_cruces(aulas_por_bloque)
     # Reutilizar aulas en horas libres cuesta menos que abrir otra para cada sección.
     for espacio, variables in por_espacio.items():
@@ -487,6 +540,16 @@ def optimizar(plan, docentes, aulas, franjas, disponibles, ocupadas, *, referenc
         abierta = modelo.NewBoolVar(f"aula_{espacio}_{dia}")
         modelo.AddMaxEquality(abierta, variables)
         penalizaciones.append(6 * abierta)
+    if _sondeo is not None:
+        # Mismo modelo completo, sin optimizar ni volver a diagnosticar.
+        prueba = cp_model.CpSolver()
+        prueba.parameters.num_search_workers = 2
+        prueba.parameters.max_time_in_seconds = max(0, min(1.5, _sondeo - monotonic()))
+        resultado = prueba.Solve(modelo)
+        if resultado == cp_model.INFEASIBLE:
+            return False
+        return True if resultado in (cp_model.FEASIBLE, cp_model.OPTIMAL) else None
+
     modelo.Minimize(sum(penalizaciones))
     solver = cp_model.CpSolver()
     # La búsqueda normal reserva parte de los 30 segundos para ajustar aulas.
@@ -525,13 +588,19 @@ def optimizar(plan, docentes, aulas, franjas, disponibles, ocupadas, *, referenc
         if estado == cp_model.INFEASIBLE:
             if evitar:
                 raise ValueError("No hay otra distribución de días y horas que cumpla las reglas actuales.")
-            raise ValueError("No hay una solución compatible. Revisa la distribución de horas, la disponibilidad, las aulas y la carga docente. "
-                             "Cada día de clase requiere dos materias, sesiones de al menos dos bloques "
-                             "(salvo materias de un bloque semanal) y pausas de máximo dos bloques. "
-                             "En jornadas completas debe quedar libre 12:15–13:00 o 13:00–13:45 para almorzar.")
+            def probar(grupo, disponibilidad, limite):
+                return optimizar(grupo, docentes, aulas, franjas, disponibilidad, ocupadas, _sondeo=limite)
+
+            detalle = explicar_reparto(plan, docentes, franjas, disponibles, probar, anterior)
+            if detalle:
+                raise ConflictoReparto(detalle)
+            raise ValueError("No hay una solución compatible. No se pudo aislar una causa única. "
+                             "Revisa las cargas y las aulas en Validación de datos. Comprueba si la disponibilidad "
+                             "permite reunir dos materias por día, dejar un día libre y reservar un bloque "
+                             "para almorzar entre las 12:15 y las 13:45 en jornadas completas.")
         raise ValueError("El motor no encontró una solución dentro del tiempo disponible.")
 
-    solver, estado = mejorar_continuidad(modelo, solver, estado, decisiones, plantas, penalizaciones, inicio, recursos)
+    solver, estado = mejorar_continuidad(modelo, solver, estado, decisiones, plantas, recursos)
     filas = []
     usados_por_docente = defaultdict(set)
     huecos = 0
@@ -678,7 +747,9 @@ def vista_generar_horario(padre, contexto, navegar, propuestas, ajustes=None):
         bloques = detalle[seccion.get()]
         vista.mostrar(bloques)
         ampliar_vista.state(["!disabled"])
-        resumen.configure(text=f"{len(bloques)} de {len(filas)} bloques")
+        libres = 6 - len({b["id_dia"] for b in bloques})
+        descanso = "1 día libre" if libres == 1 else f"{libres} días libres"
+        resumen.configure(text=f"{len(bloques)} de {len(filas)} bloques · {descanso}")
 
     def guardar():
         if not propuesta:
@@ -719,7 +790,10 @@ def vista_generar_horario(padre, contexto, navegar, propuestas, ajustes=None):
             if propuesta:
                 presentar()
             estado.configure(text="No se pudo generar el horario.")
-            informar_error(padre, dato)
+            if isinstance(dato, ConflictoReparto):
+                advertir("Conflicto en el reparto de horas", str(dato), parent=padre)
+            else:
+                informar_error(padre, dato)
             return
         memoria.firma_datos, memoria.propuesta = dato
         propuesta = memoria.propuesta

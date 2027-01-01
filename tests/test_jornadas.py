@@ -5,7 +5,7 @@ from unefa.vistas.generar_horario import optimizar
 
 
 class JornadasTest(unittest.TestCase):
-    def generar(self, cargas, disponibilidad, ocupadas=(), tope=None, reparto=None):
+    def generar(self, cargas, disponibilidad, ocupadas=(), tope=None, reparto=None, dias=(1, 2, 6)):
         plan, profesores, disponibles = [], [], []
         for i, horas in enumerate(cargas, 1):
             plan.append(dict(id_seccion=1, id_materia=i, codigo_grupo="01S-2630-D1",
@@ -18,11 +18,25 @@ class JornadasTest(unittest.TestCase):
         plan[0]["reparto_bloques"] = reparto
         horarios = [dict(id_dia=d, id_bloque=b, numero_bloque=b, id_turno=1 if b <= 8 else 2,
                          hora_inicio=420+45*(b-1), hora_fin=420+45*b)
-                    for d in (1, 2, 6) for b in range(1, 15)]
+                    for d in dias for b in range(1, 15)]
         aulas = [dict(id_espacio=1, tipo_espacio="Aula", planta=1)]
         filas, _ = optimizar(plan, profesores, aulas, horarios, disponibles, ocupadas)
         verificar_jornadas(filas)
         return filas, indicadores(filas, horarios)[0]
+
+    def test_dias_libres_por_seccion(self):
+        dias = range(1, 7)
+        opciones = [[(d, b), (d, b + 1)] for d in dias for b in (1, 3)]
+        with self.assertRaisesRegex(ValueError, "solución compatible"):
+            self.generar([2] * 12, opciones, dias=dias)
+        filas, _ = self.generar([2] * 10, opciones[:10], dias=dias)
+        self.assertEqual(len({f["id_dia"] for f in filas}), 5)
+        with self.assertRaisesRegex(ValueError, "día libre"):
+            verificar_jornadas(filas + [dict(filas[0], id_dia=6)])
+        opciones[8].extend([(1, 5), (1, 6)])
+        opciones[9].extend([(1, 7), (1, 8)])
+        filas, _ = self.generar([2] * 10, opciones[:10], dias=dias)
+        self.assertEqual(len({f["id_dia"] for f in filas}), 4)
 
     def test_reparto_por_dias(self):
         for reparto in ("2+4", "3+3", "2+2+2"):
@@ -37,18 +51,38 @@ class JornadasTest(unittest.TestCase):
     def test_reparto_escrito_por_el_usuario(self):
         materia = dict(nombre_asignatura="Curso", horas_semanales=6)
         self.assertEqual(leer_reparto(materia, "4+2"), (4, 2))
-        self.assertEqual(leer_reparto(materia, "6"), (6,))
+        self.assertIsNone(leer_reparto(materia, "6"))
         self.assertEqual(leer_reparto(materia, None), ())
         for texto in ("1+5", "4+3", "2+2", "2+x", "2++4", "0+6"):
             self.assertIsNone(leer_reparto(materia, texto))
         materia.update(nombre_asignatura="Defensa Integral I", horas_semanales=4)
         self.assertIsNone(leer_reparto(materia, "2+2"))
 
+    def test_diagnostica_reparto_que_impide_generar(self):
+        opciones = [[(1, 1), (1, 2), (2, 1), (2, 2), (2, 3), (2, 4)],
+                    [(1, 5), (1, 6)], [(2, 5), (2, 6)]]
+        with self.assertRaisesRegex(ValueError, "Curso · 3[+]3") as error:
+            self.generar([6, 2, 2], opciones, reparto="3+3")
+        self.assertIn("01S-2630-D1", str(error.exception))
+        self.assertIn("automático", str(error.exception))
+
     def test_reparto_imposible_no_se_ignora(self):
         opciones = [[(1, b) for b in range(1, 7)], [(1, 7), (1, 8)]]
         with self.assertRaisesRegex(ValueError, "reparto"):
             self.generar([6, 2], opciones, reparto="2+4")
-        self.assertEqual(len(self.generar([6, 2], opciones)[0]), 8)
+        with self.assertRaises(ValueError):
+            self.generar([6, 2], opciones)
+
+    def test_maximo_diario_por_materia(self):
+        from unefa.distribucion import verificar_continuidad
+        opciones = [[(1, b) for b in range(1, 6)], [(1, 6), (1, 7)]]
+        with self.assertRaises(ValueError):
+            self.generar([5, 2], opciones)
+        filas = [dict(id_seccion=1, id_materia=1, id_dia=1, hora_inicio=i, hora_fin=i+1)
+                 for i in range(5)]
+        verificar_continuidad(filas[:4])
+        with self.assertRaisesRegex(ValueError, "4 bloques"):
+            verificar_continuidad(filas)
 
     def test_docente_en_dos_carreras_comparte_carga_y_no_se_solapa(self):
         externa = [dict(id_docente=1, id_espacio=2, id_dia=1, id_bloque=b,

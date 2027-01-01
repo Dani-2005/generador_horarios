@@ -4,6 +4,7 @@ import unittest
 from unittest.mock import patch
 
 from unefa.vistas.interfaz import configurar_tema
+from unefa.vistas.secciones import navegar_materias
 
 
 class DesplegablesTest(unittest.TestCase):
@@ -29,6 +30,31 @@ class DesplegablesTest(unittest.TestCase):
     def abrir(self):
         self.root.tk.call("ttk::combobox::Post", str(self.combo))
         self.root.update()
+
+    def test_inicial_materia_en_tabla_y_desplegable(self):
+        nombres = ["Álgebra", "Bases de Datos", "Biología", "Investigación de Operaciones"]
+        tabla = ttk.Treeview(self.root, columns=("materia",), height=2)
+        tabla.pack()
+        for i, nombre in enumerate(nombres):
+            tabla.insert("", "end", iid=str(i), values=(nombre,))
+        self.combo.configure(values=[f"MAT-{i} · {n}" for i, n in enumerate(nombres)])
+        navegar_materias(tabla, self.combo, nombres)
+        tabla.focus_force()
+        self.root.update()
+        for tecla, indice in (("i", 3), ("a", 0), ("b", 1), ("b", 2), ("b", 1)):
+            tabla.event_generate(f"<KeyPress-{tecla}>")
+            self.root.update()
+            self.assertEqual(tabla.selection(), (str(indice),))
+        self.combo.focus_force()
+        self.root.update()
+        self.combo.event_generate("<KeyPress-b>")
+        self.assertEqual(self.combo.current(), 1)
+        self.abrir()
+        lista = self.lista + ".f.l"
+        self.root.tk.call("event", "generate", lista, "<KeyPress-i>")
+        self.root.tk.call("event", "generate", lista, "<KeyPress-Return>")
+        self.root.update()
+        self.assertEqual(self.combo.current(), 3)
 
     def cerrar(self):
         self.root.tk.call("ttk::combobox::Unpost", str(self.combo))

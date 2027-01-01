@@ -47,6 +47,8 @@ Para probar la planificación ya cargada, usa [demo_anonimizada.sql](base_de_dat
 
 ```powershell
 $env:UNEFA_DB_NAME = "unefa_demo"
+python migrar_repartos.py
+python migrar_estatus_docente.py
 python app.py --crear-superadmin --pedir-clave-db
 python app.py --pedir-clave-db
 ```
@@ -97,15 +99,17 @@ Al generar de nuevo, el motor intenta separar las clases de las materias marcada
 
 En **Infraestructura → Aulas**, escribe el número de salón en **Ubicación**. El sistema reconoce `1-15` como planta baja y `2-09` como planta alta. El campo **Código** corresponde al identificador interno. Si falta el número, la planta aparece como **Sin identificar**.
 
-En **Gestión docente → Docentes → Nuevo** o **Editar**, usa los interruptores **Aprobado por Desarrollo Docente** y **Requiere clases en planta baja**. Cada uno muestra **Sí** o **No**. Pulsa **Guardar** para aplicar los cambios. El requisito de planta baja se aplica a todas las materias y períodos de ese docente. El sistema solo acepta espacios confirmados de planta baja. Los horarios ya publicados se conservan.
+El interruptor **Estatus** permite elegir entre **Activo** e **Inactivo**. Los docentes nuevos comienzan activos. Para asignar clases, mantén el estatus **Activo** y habilita las materias que puede impartir el docente. En bases anteriores, ejecuta una vez `python migrar_estatus_docente.py` con una cuenta administradora de MySQL para retirar la comprobación de aprobación del procedimiento de validación semanal.
+
+En **Gestión docente → Docentes → Nuevo** o **Editar**, activa **Requiere clases en planta baja** cuando corresponda. Pulsa **Guardar** para aplicar los cambios. El requisito de planta baja se aplica a todas las materias y períodos de ese docente. El sistema solo acepta espacios confirmados de planta baja. Los horarios ya publicados se conservan.
 
 El generador favorece que distintas secciones aprovechen el mismo salón en horarios sin cruces. Por ejemplo, una sección puede usar el 2-09 el miércoles por la mañana y otra por la tarde o el viernes. El resumen indica cuántos espacios se utilizan y cuántos reciben a varias secciones durante la semana. El patio de terreno queda fuera del recuento.
 
-El generador intenta mantener el mismo salón para clases consecutivas de una sección. Si necesita cambiarlo, favorece permanecer en la misma planta. El salón base se configura en **Gestión académica → Secciones → Editar** y se puede elegir para varias secciones. Las preferencias pueden ceder ante los requisitos de accesibilidad y disponibilidad.
+Cada clase mantiene un único salón desde el primer bloque hasta el último en todos los semestres. Una misma materia puede usar otro salón en un día distinto si no tiene salón obligatorio. Entre materias distintas consecutivas, el generador intenta conservar el salón o al menos la planta. El salón base se configura en **Gestión académica → Secciones → Editar** y se puede elegir para varias secciones. Las preferencias pueden ceder ante los requisitos de accesibilidad y disponibilidad.
 
 ## Distribución de las clases
 
-**Defensa Integral de la Nación I a VIII** conserva cuatro bloques semanales. El generador reserva dos para **(terreno)** el martes o jueves de 07:00 a 08:30 y dos consecutivos para **(teoría)** en un día distinto, de lunes a viernes. Si ambas sesiones coinciden con esas franjas, el martes se identifica como terreno. Los horarios anteriores que no cumplen la distribución conservan el nombre original. Genera un nuevo horario para aplicar la regla.
+**Defensa Integral de la Nación I a VIII** conserva cuatro bloques semanales. El generador reserva dos para **(terreno)** el martes o jueves de 07:00 a 08:30 y dos consecutivos para **(teoría)** en un día distinto, de lunes a sábado según la disponibilidad del docente. Si ambas sesiones coinciden con esas franjas, el martes se identifica como terreno. Los horarios anteriores que no cumplen la distribución conservan el nombre original. Genera un nuevo horario para aplicar la regla.
 
 Varias secciones pueden compartir docente en terreno. El horario muestra **Patio** como referencia. No hace falta registrarlo y el salón queda disponible para otras clases. El profesor acumula dos bloques por la sesión simultánea. Las clases de teoría y las demás materias conservan sus restricciones de cruces.
 
@@ -120,15 +124,23 @@ Varias secciones pueden compartir docente en terreno. El horario muestra **Patio
 
 ## Dividir horas de materia
 
-En **Gestión docente → Asignación de materias**, abre la sección y selecciona una materia. En **Dividir horas de materia**, escribe la cantidad de bloques por día, una cifra por casilla. Por ejemplo, para seis bloques puedes escribir **4** y **2**, dejando vacía la tercera casilla. Revisa el total y pulsa **Guardar asignación**. Cada grupo ocupa un día distinto, en el orden que permita la disponibilidad. Cada bloque dura 45 minutos.
+En instalaciones anteriores, con la conexión configurada, ejecuta una vez `python migrar_repartos.py`. El script conserva el reparto manual compatible de cada materia y mantiene los valores antiguos como respaldo. Si encuentra repartos manuales contradictorios, se detiene antes de modificar la base. Al aplicar un reparto a más secciones, comprueba que la disponibilidad de los docentes permita cumplirlo.
 
-El generador respeta las cantidades escritas en las nuevas generaciones. Deja todas las casillas vacías para volver a **Automático**. Defensa Integral mantiene su distribución propia. Los horarios ya guardados se conservan.
+En **Gestión académica → Pensum**, crea o edita la materia de su semestre. En **Dividir horas de materia**, escribe la cantidad de bloques por día, una cifra por casilla. Por ejemplo, para seis bloques puedes escribir **4** y **2**, dejando vacía la tercera casilla. Revisa el total y pulsa **Guardar**. Cada grupo ocupa un día distinto, en el orden que permita la disponibilidad. Cada bloque dura 45 minutos.
+
+Cada materia admite **hasta cuatro bloques por día y sección**, también en automático. El reparto se aplica a todas las secciones actuales y futuras de la materia en todos los períodos al generar. Deja todas las casillas vacías para volver a **Automático**. Defensa Integral mantiene su distribución propia. Los horarios ya guardados se conservan.
 
 ## Generar y revisar el horario
 
+Para borrar una versión, abre **Planificación → Horarios generados**, selecciona la versión y pulsa **Eliminar horario**. Comprueba la carrera y el período antes de confirmar. Se eliminan los horarios de todas las secciones de esa versión, incluso si hay un filtro activo. La eliminación es irreversible. Si borras la publicación vigente, la publicación anterior vuelve a estar vigente si existe. Las versiones con sustituciones asociadas se conservan para proteger su historial.
+
+Si aparece **Conflicto en el reparto de horas**, revisa la materia y las secciones del aviso. Para sesiones de igual duración, el sistema cuenta cuántas caben en la disponibilidad y carga de los docentes. Si falta una franja, puede sugerir un bloque que la complete. Confírmalo con el docente antes de marcarlo en **Disponibilidad y carga**. Cuando el conflicto depende de otras clases, el sistema también puede probar el reparto automático por semestre. El diagnóstico no guarda cambios. Vuelve a generar para comprobar todas las secciones juntas.
+
+Cada sección debe tener al menos un día libre de lunes a sábado. El generador prioriza dejar dos días libres y permite cinco días de clase cuando hace falta. La vista previa indica cuántos días libres tiene la sección seleccionada. El reparto manual de una materia admite hasta cinco días distintos.
+
 En **Planificación → Generar horarios** pulsa **Generar horario**. El resumen cuenta los bloques de mañana, tarde y huecos de todas las secciones, además de los cambios de salón entre clases consecutivas. Selecciona una sección para revisar su horario semanal.
 
-El generador guarda localmente las horas y aulas de la última propuesta por carrera y período. Si los datos coinciden, vuelve a comprobar la propuesta con las reglas actuales y ajusta los salones. La propuesta solo se guarda en MySQL al pulsar **Guardar horarios**. En una búsqueda nueva con varias secciones y materias marcadas para usar laboratorio, el motor puede dedicar hasta 16 segundos a distribuir las horas según los cupos. Si esa distribución o la referencia guardada resultan incompatibles, busca con todas las restricciones durante 25 segundos y puede reintentar hasta 60 segundos más.
+El generador guarda localmente las horas y aulas de la última propuesta por carrera y período. Si los datos coinciden, vuelve a comprobar la propuesta con las reglas actuales y ajusta los salones. La propuesta solo se guarda en MySQL al pulsar **Guardar horarios**. En una búsqueda nueva con varias secciones, el motor puede dedicar hasta 16 segundos a distribuir las horas según los cupos. Si esa distribución o la referencia guardada resultan incompatibles, busca con todas las restricciones durante 25 segundos y puede reintentar hasta 60 segundos más.
 
 Puedes cambiar de pestaña durante la generación. Al volver a **Generar horarios** con la misma carrera y período, recuperas la vista previa, la sección seleccionada y el nombre del horario. Si cambian los datos de planificación, vuelve a generar antes de guardar. Para conservar el horario al cerrar sesión, pulsa **Guardar horarios**.
 
@@ -171,7 +183,7 @@ Selecciona la carrera y el período. Tanto el superadministrador como el coordin
 El superadministrador puede planificar, generar y publicar horarios para cualquier carrera. Si desea delegar la planificación, puede crear una cuenta en **Usuarios → Nueva cuenta** y asignarle el rol de coordinador. Cada coordinador trabaja en su carrera asignada.
 
 1. Selecciona la carrera y el período en la barra superior. Si el período todavía no existe, regístralo en **Gestión académica → Períodos académicos**.
-2. En **Docentes** busca primero por cédula. El catálogo es común a todas las carreras y períodos. Registra una sola vez a cada docente y consigna la aprobación de Desarrollo Docente. Para registrar aulas, abre **Infraestructura → Aulas**.
+2. En **Docentes** busca primero por cédula. El catálogo es común a todas las carreras y períodos. Registra una sola vez a cada docente y selecciona su estatus. Para registrar aulas, abre **Infraestructura → Aulas**.
    - **Tiempo variable** se contrata por hora. Registra su carga semanal por docente y período en **Disponibilidad y carga**, hasta 10 bloques de 45 minutos. Mientras esté pendiente, el generador no le asignará clases. Para **Planta** elige Medio tiempo (18), Tiempo completo (30) o Dedicación exclusiva (36). Los topes se comparten entre carreras.
    - Selecciona una fila antes de pulsar **Editar**, **Eliminar** o **Gestionar materias**. Si no has elegido una, aparecerá el aviso «Selecciona un docente». Puedes usar **Nuevo** sin seleccionar una fila.
    - Selecciona al docente y pulsa **Gestionar materias** para consultar las materias por carrera y semestre. El coordinador ve solo su carrera y el superadministrador ve todas.
@@ -191,7 +203,7 @@ El superadministrador puede planificar, generar y publicar horarios para cualqui
 6. En **Planificación → Generar horarios** pulsa **Generar horario**, revisa las secciones y pulsa **Guardar horarios**. Todas las secciones son diurnas (D) y pueden tener clases de mañana y tarde según la disponibilidad docente. En **Horarios generados → Ajustar bloque** puedes mover la clase completa antes de revisar y publicar el horario. Elige el día, un intervalo consecutivo con disponibilidad docente y el aula. Puedes conservar el aula de cada bloque. El ajuste incluye los bloques ocultos por los filtros y se guarda solo si la sesión completa cumple las reglas del horario. Defensa Integral (terreno) permanece fija.
 7. En **Reportes** selecciona **Por sección**, **Por docente** o **Por aula**. Elige una versión publicada y el destinatario para ver la cuadrícula de lunes a sábado con los bloques consecutivos agrupados. Puedes exportar el horario en PDF o Excel (.xlsx). Selecciona **Toda la carrera** para consultar o exportar el listado completo.
 
-El generador da prioridad al aula base semanal desde 3.º, empezando por los semestres superiores. En 1.º y 2.º hay más flexibilidad para compartir espacios. Si un docente requiere planta baja, se intenta mantener la clase contigua en el mismo salón o en la misma planta. Tras una pausa se vuelve a priorizar el aula base. Se respetan las aulas obligatorias.
+Cuando dos secciones comparten aula base y sus clases coinciden, el generador prioriza al semestre superior desde 3.º. Si 8.º y 6.º coinciden, intenta mantener a 8.º en su aula y busca otro salón para toda la clase de 6.º. En 1.º y 2.º hay más flexibilidad para compartir espacios. Si un docente requiere planta baja, se intenta mantener la clase contigua en el mismo salón o en la misma planta. Tras una pausa se vuelve a priorizar el aula base. Se respetan las aulas obligatorias.
 
 Al elegir una sección individual, el PDF y el Excel usan el formato UNEFA en carta vertical, con membrete, horario de 07:00 a 22:00, aulas, profesores y espacios para firmas. Las franjas nocturnas vacías forman parte del modelo impreso. En los reportes por sección de 1.º y 2.º, el aula aparece en cada clase y los campos de aula del encabezado y la tabla inferior quedan vacíos. Desde 3.º se muestra el salón más usado y se indican las excepciones y las sesiones de materias con más de un aula. El patio de terreno no cuenta como salón.
 

@@ -18,15 +18,15 @@ def verificar_migracion():
            WHERE table_schema = DATABASE() AND
              ((column_name = 'id_periodo' AND table_name = 'secciones')
               OR (column_name = 'planta' AND table_name = 'espacios')
-              OR (column_name = 'requiere_laboratorio' AND table_name = 'materias')
+              OR (column_name IN ('requiere_laboratorio','reparto_bloques') AND table_name = 'materias')
               OR (column_name IN ('requiere_planta_baja','carga_base') AND table_name = 'docentes')
-              OR (column_name IN ('id_aula_obligatoria','reparto_bloques') AND table_name = 'materia_seccion')
+              OR (column_name = 'id_aula_obligatoria' AND table_name = 'materia_seccion')
               OR (column_name = 'id_horario_maestro' AND table_name = 'variaciones_docentes')
               OR (column_name = 'id_celda' AND table_name = 'variacion_bloques')
               OR (column_name = 'id_celda' AND table_name = 'bloques_solo_siceu'))""",
     )
     if filas[0]["total"] != 10:
-        raise ValueError("Actualiza la base con base_de_datos/sistema_horarios_unefa.sql para habilitar la planificación.")
+        raise ValueError("Actualiza el esquema y ejecuta python migrar_repartos.py para habilitar la planificación.")
 
 
 def seccion_del_periodo(cursor, contexto, seccion):
@@ -102,9 +102,9 @@ def copiar_planificacion(contexto, origen, copiar_disponibilidad=False):
             )
             destino = cursor.lastrowid
             cursor.execute(
-                f"""SELECT ms.id_materia, ms.id_docente, a.id_espacio AS id_aula_obligatoria, ms.reparto_bloques,
+                f"""SELECT ms.id_materia, ms.id_docente, a.id_espacio AS id_aula_obligatoria,
                           CASE WHEN dm.id_materia IS NOT NULL
-                                 AND d.aprobado_desarrollo_docente = 1 AND e.estatus = 'Activo'
+                                 AND e.estatus = 'Activo'
                                THEN ms.id_docente END AS docente_vigente
                    FROM materia_seccion ms JOIN materias m USING (id_materia)
                    {AULA_FIJA}
@@ -117,9 +117,9 @@ def copiar_planificacion(contexto, origen, copiar_disponibilidad=False):
             asignaciones = cursor.fetchall()
             if asignaciones:
                 cursor.executemany(
-                    """INSERT INTO materia_seccion (id_seccion, id_materia, id_docente, id_aula_obligatoria, reparto_bloques)
-                       VALUES (%s, %s, %s, %s, %s)""",
-                    [(destino, a["id_materia"], a["docente_vigente"], a["id_aula_obligatoria"], a["reparto_bloques"])
+                    """INSERT INTO materia_seccion (id_seccion, id_materia, id_docente, id_aula_obligatoria)
+                       VALUES (%s, %s, %s, %s)""",
+                    [(destino, a["id_materia"], a["docente_vigente"], a["id_aula_obligatoria"])
                      for a in asignaciones],
                 )
             copiadas += 1

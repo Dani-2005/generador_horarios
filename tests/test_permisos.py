@@ -2,15 +2,34 @@ import unittest
 from unittest.mock import patch
 
 from unefa.conexion import Contexto, Usuario
-from unefa.horarios import avanzar_estado
+from unefa.horarios import avanzar_estado, eliminar_version
 from unefa.secciones import crear_secciones
-from unefa.vistas.docentes import guardar_habilitacion
+from unefa.vistas.docentes import DOCENTES, guardar_habilitacion
 from unefa.vistas.planificacion import copiar_planificacion
 
 
 class PermisosTest(unittest.TestCase):
     admin = Usuario(1, "admin", "Superadministrador", None)
     coordinador = Usuario(2, "coord", "Coordinador", 1)
+
+    @patch("unefa.horarios.transaccion")
+    def test_eliminar_protege_version_ajena_modificada_o_con_sustituciones(self, transaccion):
+        cursor = transaccion.return_value.__enter__.return_value
+        for fila in (None, {"estado": "Publicado"}, {"estado": "Borrador"}):
+            cursor.reset_mock()
+            cursor.fetchone.side_effect = [{"obtenido": 1}, fila, {"existe": 1}]
+            with self.assertRaises(ValueError):
+                eliminar_version(Contexto(self.coordinador, 1, 2), 9, "Borrador")
+            self.assertEqual(cursor.execute.call_args_list[1].args[1], (9, 1, 2))
+            self.assertFalse(any("DELETE" in c.args[0] for c in cursor.execute.call_args_list))
+
+    def test_catalogo_docentes_sin_control_de_aprobacion(self):
+        campos = {campo.clave for campo in DOCENTES.campos}
+        self.assertNotIn("aprobado_desarrollo_docente", campos)
+        self.assertIn("requiere_planta_baja", campos)
+        self.assertIn("id_estatus_docente", campos)
+        self.assertEqual([c[0] for c in DOCENTES.columnas],
+                         ["cedula", "nombre_completo", "dedicacion", "estatus"])
 
     def test_carrera_asignada(self):
         Contexto(self.coordinador, 1, 7).validar_planificacion()

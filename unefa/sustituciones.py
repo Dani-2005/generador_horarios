@@ -7,8 +7,8 @@ from ortools.sat.python import cp_model
 
 from unefa.asignacion_aulas import ASIGNADOS
 from unefa.conexion import transaccion
-from unefa.distribucion import exigir_almuerzo, verificar_almuerzo
-from unefa.distribucion import TERRENO, consolidar_terreno, solo_entre_semana, exigir_continuidad, exigir_defensa, verificar_continuidad
+from unefa.distribucion import MAX_DIAS_CLASE, costo_semana, exigir_almuerzo, verificar_almuerzo
+from unefa.distribucion import TERRENO, consolidar_terreno, solo_entre_semana, exigir_continuidad, exigir_defensa, verificar_continuidad, exigir_salon_unico
 from unefa.horarios import _bloquear_periodo, se_solapan
 from unefa.vigencias import bloques, carga_externa, cortes, filas, limites
 
@@ -109,7 +109,7 @@ def cargar(ctx, solicitud, cursor=None):
                 LEFT JOIN carga_lectiva_periodo cp ON cp.id_docente=d.id_docente AND cp.id_periodo=%s
                 JOIN materias mat ON mat.id_materia=dm.id_materia
                 JOIN semestres sem ON sem.id_semestre=mat.id_semestre
-                WHERE sem.id_carrera=%s AND ed.estatus='Activo' AND d.aprobado_desarrollo_docente=1
+                WHERE sem.id_carrera=%s AND ed.estatus='Activo'
                 ORDER BY nombre,d.id_docente""", (ctx.periodo, ctx.carrera)):
         docentes.setdefault(d["id_docente"], d).setdefault("materias", set()).add(d["id_materia"])
     disponibles = {(d["id_docente"], d["id_dia"], d["id_bloque"]) for d in filas(cursor,
@@ -239,11 +239,14 @@ class Escenario:
                             raise ValueError(f"Conflicto de {tipo} durante la vigencia de la sustitución.")
                     ocupados.append((i, franja, f.get("terreno")))
                 if grupo(f) in afectados:
-                    cursos.append({**f, **franja})
+                    cursos.append({**f, **franja, "id_espacio": aula})
             for docente in {c[0] for c in cambios.values()} - {None}:
                 if len(carga[docente]) > self.docentes[docente]["carga"]:
                     raise ValueError("La sustitución supera la carga semanal disponible.")
             verificar_continuidad(cursos)
+            for seccion in {self.propios[i]["id_seccion"] for i in cambios}:
+                if sum(t == "sección" and s == seccion for t, s, _ in agenda) > MAX_DIAS_CLASE:
+                    raise ValueError("La sustitución dejaría a la sección sin día libre.")
             for (tipo, seccion, _), clases in agenda.items():
                 if tipo == "sección" and any(i in cambios for i, _, _ in clases):
                     verificar_almuerzo([franja for _, franja, _ in clases])
@@ -273,6 +276,7 @@ class Escenario:
         ocupacion = defaultdict(list)
         compartidos = defaultdict(list)
         por_curso = defaultdict(list)
+        salas_sesion = defaultdict(lambda: defaultdict(list))
         opciones = defaultdict(list)
         costos = []
         bloqueados = set()
@@ -308,6 +312,7 @@ class Escenario:
                     var = modelo.NewBoolVar(f"cambio_{i}_{dia}_{bloque}_{aula}")
                     opciones[i].append(((docente, dia, bloque, aula), var))
                     por_curso[grupo(f), dia, bloque].append(var)
+                    salas_sesion[grupo(f), dia][aula].append(var)
                     for campo, pk in (("docente", docente), ("seccion", f["id_seccion"]), ("aula", aula)):
                         if pk is None:
                             continue
@@ -324,6 +329,7 @@ class Escenario:
                 raise ValueError("No hay bloques y espacios compatibles para todas las clases seleccionadas.")
             modelo.AddExactlyOne([v for _, v in opciones[i]])
 
+        exigir_salon_unico(modelo, salas_sesion)
         consolidar_terreno(modelo, ocupacion, compartidos)
         cruces = defaultdict(list)
         for (dia, bloque), b in self.franjas.items():
@@ -341,18 +347,27 @@ class Escenario:
         por_dia = defaultdict(list)
         for (dia, bloque), franja in self.franjas.items():
             por_dia[dia].append(franja)
+        semanas = defaultdict(list)
         for dia, franjas in por_dia.items():
             franjas.sort(key=lambda f: f["hora_inicio"])
             for seccion in {self.propios[i]["id_seccion"] for i in movibles}:
-                for tramo in self.tramos:
+                for indice, tramo in enumerate(self.tramos):
                     fijos = {f["id_bloque"] for f in tramo if f["id_seccion"] == seccion
                              and f["id_dia"] == dia and f["id_celda"] not in movibles}
                     usos = [sum(ocupacion.get(("seccion", seccion, dia, f["id_bloque"]), ()))
                             + int(f["id_bloque"] in fijos) for f in franjas]
                     exigir_almuerzo(modelo, franjas, usos)
+                    activo = modelo.NewBoolVar("dia_lectivo")
+                    modelo.AddMaxEquality(activo, usos)
+                    semanas[seccion, indice].append(activo)
+        costos.extend(costo_semana(modelo, dias) for dias in semanas.values())
         for curso, materia in cursos.items():
             for tramo in self.tramos:
                 fijas = [f for f in tramo if grupo(f) == curso and f["id_celda"] not in movibles]
+                for fija in fijas:
+                    for aula, variables in salas_sesion[curso, fija["id_dia"]].items():
+                        if aula != fija["id_espacio"]:
+                            modelo.Add(sum(variables) == 0)
                 fijos = {(f["id_dia"],f["id_bloque"]) for f in fijas}
                 jornadas = defaultdict(list)
                 for (dia, bloque), franja in self.franjas.items():

@@ -86,8 +86,8 @@ def cargar_prueba(contexto):
             secciones.append(cursor.lastrowid)
         for i, (codigo, nombre, dedicacion, carga, dias) in enumerate(DOCENTES, 1):
             cursor.execute("""INSERT INTO docentes (cedula,primer_nombre,primer_apellido,telefono,email,
-                              id_dedicacion,aprobado_desarrollo_docente,id_estatus_docente)
-                              VALUES (%s,%s,'Prueba',%s,%s,%s,1,%s)""",
+                              id_dedicacion,id_estatus_docente)
+                              VALUES (%s,%s,'Prueba',%s,%s,%s,%s)""",
                            (f"V9999900{i}", nombre, f"0000-000000{i}", f"sistemas{i}@prueba.invalid",
                             dedicaciones[dedicacion]["id_dedicacion"], activo))
             docente = cursor.lastrowid

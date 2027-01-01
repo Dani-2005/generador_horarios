@@ -169,6 +169,29 @@ def guardar_version(contexto, nombre, filas, metricas):
         return version
 
 
+def eliminar_version(contexto, version, estado_confirmado):
+    """Elimina únicamente la versión confirmada y sus dependencias en cascada."""
+    contexto.validar_planificacion()
+    with transaccion() as cursor:
+        _bloquear_periodo(cursor, contexto)
+        claves = (version, contexto.carrera, contexto.periodo)
+        cursor.execute("""SELECT estado FROM horarios_maestros
+                          WHERE id_horario_maestro=%s AND id_carrera=%s AND id_periodo=%s
+                          FOR UPDATE""", claves)
+        fila = cursor.fetchone()
+        if not fila or fila["estado"] != estado_confirmado:
+            raise ValueError("El horario cambió o ya no está disponible. Vuelve a seleccionarlo.")
+        cursor.execute("SELECT 1 FROM variaciones_docentes WHERE id_horario_maestro=%s LIMIT 1",
+                       (version,))
+        if cursor.fetchone():
+            raise ValueError("Este horario tiene sustituciones docentes asociadas. "
+                             "Se conserva para mantener su historial.")
+        cursor.execute("""DELETE FROM horarios_maestros
+                          WHERE id_horario_maestro=%s AND id_carrera=%s AND id_periodo=%s""", claves)
+        if cursor.rowcount != 1:
+            raise ValueError("No se pudo eliminar la versión seleccionada.")
+
+
 def avanzar_estado(contexto, version):
     contexto.validar_planificacion()
     with transaccion() as cursor:
@@ -287,10 +310,9 @@ def mover_bloque(contexto, version, celda, dia, bloque, espacio, *, origen=None)
     with transaccion() as cursor:
         _bloquear_periodo(cursor, contexto)
         cursor.execute("""SELECT c.*, b.hora_inicio, b.hora_fin, m.nombre_asignatura,
-                                 ms.reparto_bloques
+                                 m.reparto_bloques
                           FROM celdas_horario c JOIN horarios_maestros h USING(id_horario_maestro)
                           JOIN bloques_horas b USING(id_bloque) JOIN materias m USING(id_materia)
-                          LEFT JOIN materia_seccion ms ON ms.id_materia=c.id_materia AND ms.id_seccion=c.id_seccion
                           WHERE h.id_horario_maestro=%s AND h.id_carrera=%s AND h.id_periodo=%s
                           AND h.estado='Borrador' FOR UPDATE""", (version, contexto.carrera, contexto.periodo))
         filas = cursor.fetchall()

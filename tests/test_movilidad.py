@@ -23,6 +23,24 @@ class MovilidadTest(unittest.TestCase):
     def test_redes_se_queda_en_el_salon_de_gerencia(self):
         self.assertEqual(self.generar(), {1: 1, 2: 1})
 
+    def test_octavo_recupera_el_aula_base_compartida_con_sexto(self):
+        plan, docentes, disponibles, referencia = [], [], [], {}
+        bloques = [dict(self.bloques[0], id_bloque=i, numero_bloque=i,
+                        hora_inicio=45*i, hora_fin=45*(i+1)) for i in range(1, 9)]
+        for semestre, materia, primero, horas in ((6, 1, 1, 4), (6, 2, 5, 4),
+                                                 (8, 3, 2, 4), (8, 4, 6, 2)):
+            plan.append(dict(self.plan[0], id_seccion=semestre, numero_semestre=semestre,
+                             id_materia=materia, preferido=materia, horas_semanales=horas))
+            docentes.append(dict(self.docentes[1], id_docente=materia, id_materia=materia,
+                                 horas_maximas=horas))
+            for i in range(primero, primero+horas):
+                disponibles.append(dict(id_docente=materia, id_dia=1, id_bloque=i))
+                referencia[semestre, materia, 1, i] = 2 if semestre == 6 else 1
+        filas, _ = optimizar(plan, docentes, self.aulas, bloques, disponibles, [], referencia=referencia)
+        self.assertEqual(len(filas), 14)
+        for fila in filas:
+            self.assertEqual(fila["id_espacio"], 2 if fila["id_seccion"] == 8 else 1)
+
     def test_aula_base_cede_para_toda_la_sesion_contigua_pero_no_tras_una_pausa(self):
         for materia in self.plan:
             materia["horas_semanales"] = 2

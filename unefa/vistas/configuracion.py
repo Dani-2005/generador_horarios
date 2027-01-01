@@ -30,9 +30,7 @@ def preferencias(usuario):
 def configuracion_global(padre, usuario, ajustes=None):
     tarjeta = ttk.Frame(padre, style="Card.TFrame", padding=(20, 14))
     tarjeta.pack(fill="x", pady=(0, 12))
-    fila = ttk.Frame(tarjeta, style="Card.TFrame")
-    fila.pack(fill="x")
-    ttk.Label(fila, text="Sustituciones docentes", style="CardTitle.TLabel").pack(side="left")
+    ttk.Label(tarjeta, text="Sustituciones docentes", style="CardTitle.TLabel").pack(anchor="w")
     activo = BooleanVar(master=padre, value=sustituciones.habilitadas())
 
     def cambiar():
@@ -43,11 +41,11 @@ def configuracion_global(padre, usuario, ajustes=None):
             activo.set(not activo.get())
             informar_error(padre, error)
 
-    interruptor(fila, activo, textos=("Desactivadas", "Activadas"), fondo=BLANCO,
-                comando=cambiar, ajustes=ajustes).pack(side="right")
     ttk.Label(tarjeta, style="Card.TLabel", wraplength=645,
               text="Se guarda al instante para todas las carreras. Al desactivar, se pausa la gestión de "
                    "solicitudes. Los cambios aprobados siguen vigentes.").pack(anchor="w", pady=(6, 0))
+    interruptor(tarjeta, activo, textos=("Desactivadas", "Activadas"), fondo=BLANCO,
+                comando=cambiar, ajustes=ajustes).pack(anchor="w", pady=(8, 0))
 
 
 def vista_configuracion(padre, contexto, ajustes):
@@ -58,9 +56,9 @@ def vista_configuracion(padre, contexto, ajustes):
     tarjeta = ttk.Frame(padre, style="Card.TFrame", padding=(20, 14))
     tarjeta.pack(fill="x")
     ttk.Label(tarjeta, text="Interfaz en este equipo", style="CardTitle.TLabel").pack(anchor="w")
-    animar = BooleanVar(value=ajustes["animaciones"])
-    ttk.Checkbutton(tarjeta, text="Animar botones, menú, listas, interruptores y cambios de pantalla", variable=animar,
-                    style="Login.TCheckbutton").pack(anchor="w", pady=8)
+    animar = BooleanVar(master=padre, value=ajustes["animaciones"])
+    interruptor(tarjeta, animar, textos="Animar botones, menú, listas, interruptores y cambios de pantalla",
+                fondo=BLANCO, ajustes=ajustes).pack(anchor="w", pady=8)
     otro = BooleanVar(master=padre, value=ajustes.get("otro_horario", False))
     interruptor(tarjeta, otro, textos="Mostrar «Generar otro horario»", fondo=BLANCO,
                 ajustes=ajustes).pack(anchor="w", pady=(0, 8))

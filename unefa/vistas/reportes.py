@@ -21,6 +21,8 @@ ENCABEZADOS = ("Día", "Bloque", "Sección", "Asignatura", "Docente", "Espacio")
 
 
 def espacio(fila):
+    if fila.get("terreno"):
+        return ""
     return fila.get("nombre_ubicacion") or fila["codigo_aula"]
 
 
@@ -30,7 +32,9 @@ def cuadricula(filas):
         franja = (f["hora_inicio"], f["hora_fin"])
         dias = semana.setdefault(franja, [""] * len(DIAS))
         indice = f["id_dia"] - 1
-        clase = f"{f.get('nombre_clase', f['nombre_asignatura'])} · {f['codigo_grupo']} · {f['docente']} · {espacio(f)}"
+        clase = f"{f.get('nombre_clase', f['nombre_asignatura'])} · {f['codigo_grupo']} · {f['docente']}"
+        if aula := espacio(f):
+            clase += f" · {aula}"
         dias[indice] = " / ".join(filter(None, (dias[indice], clase)))
     return [(f"{hora(a)}–{hora(b)}", *dias) for (a,b), dias in sorted(semana.items())]
 
